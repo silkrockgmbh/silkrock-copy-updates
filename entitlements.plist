@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Allow the app to be opened even if notarization hasn't completed yet -->
+    <key>com.apple.security.cs.allow-jit</key>
+    <false/>
+    
+    <!-- Allow loading unsigned libraries (needed for development) -->
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    
+    <!-- Allow loading third-party plug-ins signed with other team IDs -->
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <false/>
+    
+    <!-- Hardened runtime exceptions needed for RED SDK -->
+    <key>com.apple.security.cs.allow-dyld-environment-variables</key>
+    <false/>
+    
+    <!-- File access for copy operations -->
+    <key>com.apple.security.files.user-selected.read-write</key>
+    <true/>
+    
+    <!-- Access to volumes (external drives) -->
+    <key>com.apple.security.files.downloads.read-write</key>
+    <true/>
+    
+    <!-- Network access for updates -->
+    <key>com.apple.security.network.client</key>
+    <true/>
+</dict>
+</plist>

@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Tests
+
+# The release's scripts, with stand-ins for GitHub and for Apple's tools that
+# sign. A pull request may come from anybody: it gets no secret and may only read.
+on:
+    pull_request:
+    push:
+        branches: [main]
+
+permissions:
+    contents: read
+
+jobs:
+    tests:
+        name: Tests
+        # As in the release: Apple's bash, tar, plutil and ssh-keygen.
+        runs-on: macos-latest
+        timeout-minutes: 15
+        steps:
+            - name: Check out
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Run the tests
+              run: python3 -B -m unittest discover -s tests

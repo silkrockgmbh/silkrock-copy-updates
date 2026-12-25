@@ -1,0 +1,173 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Release
+# (Whoever starts it finds its run by the request.)
+run-name: Release ${{ github.event.client_payload.version }} (${{ github.event.client_payload.request }})
+
+# Signs, checks and publishes a version of silkrock copy. The app is built
+# elsewhere, without any key, and handed over in a draft release of this
+# repository, with a list of the files that the build signed (release.txt).
+#
+#   sign     takes the files, proves that the build signed them,    [environment "sign": Apple's
+#            signs and notarizes both apps, puts them into the       and the updater's keys]
+#            draft
+#   check    reads them once more, as installed apps would get them
+#   publish  the draft goes live, if it holds those files and nothing else
+#
+# The draft only carries files, and the event only asks. Whoever can write to
+# this repository's releases can change the one and send the other, so nothing is
+# signed without the build's signature under exactly these files and this
+# version, and nothing is published but the sums that the sign job names. What
+# runs here is main's (scripts/release.py, scripts/sign-release.sh); nothing that
+# was handed over is ever run.
+#
+# Everybody can read this repository and its runs: so there is no workflow
+# artifact (anybody could take it), and no output says more than it must.
+on:
+    # Always runs the workflow of main, whoever sends it.
+    repository_dispatch:
+        types: [release]
+
+permissions: {}
+
+# One release (or dry run) at a time, the next one waits.
+concurrency:
+    group: release
+    cancel-in-progress: false
+
+defaults:
+    run:
+        shell: bash
+
+jobs:
+    # The only job with a key. Its limit, and the other jobs', together stay below an hour and a half: that long the start waits.
+    sign:
+        name: Sign and notarize
+        if: github.ref == 'refs/heads/main'
+        runs-on: macos-latest
+        environment: sign
+        timeout-minutes: 68
+        permissions:
+            # GitHub shows a draft only to who may change it.
+            contents: write
+        outputs:
+            tag: ${{ steps.asked.outputs.tag }}
+            before: ${{ steps.taken.outputs.before }}
+            draft: ${{ steps.taken.outputs.draft }}
+            publish: ${{ steps.verified.outputs.publish }}
+            sums: ${{ steps.signed.outputs.sums }}
+        steps:
+            - name: Check out
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Refuse anything but a version, a dry run or not, and a request
+              id: asked
+              env:
+                  TAG: ${{ github.event.client_payload.version }}
+                  DRY_RUN: ${{ github.event.client_payload.dry_run }}
+                  REQUEST: ${{ github.event.client_payload.request }}
+              run: python3 -B scripts/release.py asked
+
+            - name: Require a version newer than every published one, and take the files from its draft
+              id: taken
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  TAG: ${{ steps.asked.outputs.tag }}
+              run: python3 -B scripts/release.py take "$RUNNER_TEMP/handed-over"
+
+            - name: Require the build's signature under exactly these files
+              id: verified
+              env:
+                  TAG: ${{ steps.asked.outputs.tag }}
+                  DRY_RUN: ${{ steps.asked.outputs.dry_run }}
+              run: python3 -B scripts/release.py verify "$RUNNER_TEMP/handed-over" "$RUNNER_TEMP/apps"
+
+            # (A limit of its own, below the job's: the step then fails, where a job past its limit counts as cancelled.)
+            - name: Sign, notarize and staple both (scripts/sign-release.sh)
+              timeout-minutes: 65
+              env:
+                  TAG: ${{ steps.asked.outputs.tag }}
+                  APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+                  APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+                  APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+                  APPLE_ID: ${{ secrets.APPLE_ID }}
+                  APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+                  APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+                  # The updater key; it has no password.
+                  TAURI_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
+              run: scripts/sign-release.sh "$RUNNER_TEMP/apps" "${TAG#v}" "$RUNNER_TEMP/files"
+
+            - name: Say how to go on
+              if: failure()
+              run: echo "::error::Nothing is published. When the reason above is gone, hand the same files over again; that needs no new build."
+
+            # The sums reach the other jobs through GitHub: they take these files or none.
+            - name: Write latest.json, and the sums of what was signed
+              id: signed
+              env:
+                  TAG: ${{ steps.asked.outputs.tag }}
+              run: python3 -B scripts/release.py write "$RUNNER_TEMP/files" "$RUNNER_TEMP/handed-over/notes.md"
+
+            - name: Put the signed files into the draft
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  TAG: ${{ steps.asked.outputs.tag }}
+                  DRAFT: ${{ steps.taken.outputs.draft }}
+                  SUMS: ${{ steps.signed.outputs.sums }}
+              run: python3 -B scripts/release.py put "$RUNNER_TEMP/files"
+
+    # The files installed apps would get, read once more before anybody can get
+    # them: signed with the key they trust, for both Macs, notarized, the right
+    # app and version. Wrong, and nothing is published.
+    check:
+        name: Check the update's files
+        needs: [sign]
+        if: github.ref == 'refs/heads/main'
+        runs-on: macos-latest
+        timeout-minutes: 11
+        permissions:
+            # As above: to see the draft.
+            contents: write
+        steps:
+            - name: Check out
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Take the signed files, and no others
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  TAG: ${{ needs.sign.outputs.tag }}
+                  DRAFT: ${{ needs.sign.outputs.draft }}
+                  SUMS: ${{ needs.sign.outputs.sums }}
+              run: python3 -B scripts/release.py take-signed "$RUNNER_TEMP/files"
+
+            - name: Check that installed apps can take this update
+              env:
+                  TAG: ${{ needs.sign.outputs.tag }}
+                  BEFORE: ${{ needs.sign.outputs.before }}
+              run: python3 -B scripts/check-update-files.py "$RUNNER_TEMP/files" --from "$BEFORE" --version "$TAG"
+
+    # Only what the build signed as a release, and only when a release was asked for: a dry run ends here, with every file still in its draft.
+    publish:
+        name: Publish
+        needs: [sign, check]
+        if: github.ref == 'refs/heads/main' && needs.sign.outputs.publish == 'true' && github.event.client_payload.dry_run == false
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        permissions:
+            contents: write
+        steps:
+            - name: Check out
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Publish the seven files, and see that installed apps find them
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  TAG: ${{ needs.sign.outputs.tag }}
+                  DRAFT: ${{ needs.sign.outputs.draft }}
+                  SUMS: ${{ needs.sign.outputs.sums }}
+              run: python3 -B scripts/release.py publish

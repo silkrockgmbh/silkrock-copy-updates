@@ -1,0 +1,10 @@
+{
+	"name": "silkrock copy",
+	"id": "com.silkrock.copy",
+	"macos": "11.0",
+	"sdk": "27",
+	"libraries": ["REDDecoder.dylib", "REDMetal.dylib", "REDOpenCL.dylib", "REDR3D.dylib"],
+	"team": "D39MN8FVHQ",
+	"key": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc4MkM5MTAwRkZDNEE4NwpSV1NIU3Z3UEVNbUNCNXo1aVBveW5WUzhGRUhIRGRpMklMMnNZaE0xOHR4azhqOVZMNjRiMmRnbAo=",
+	"endpoints": ["https://github.com/silkrockgmbh/silkrock-copy-updates/releases/latest/download/latest.json"]
+}
