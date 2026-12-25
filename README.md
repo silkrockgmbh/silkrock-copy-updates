@@ -20,41 +20,12 @@ Fast, reliable, and verified file copying for professionals.
 
 **[→ View All Releases and Download](https://github.com/silkrockgmbh/silkrock-copy-updates/releases/latest)**
 
-Get the latest version of silkrock copy for your platform:
+silkrock copy runs on macOS 11 or later. Download the disk image for your Mac:
 
-### Windows
+-   **Apple Silicon (M1 or later)**: the file that ends with `aarch64.dmg`
+-   **Intel**: the file that ends with `x64.dmg`
 
--   Download the `.msi.zip` file (e.g., `silkrock copy_1.0.5_x64_en-US.msi.zip`)
-
-### macOS
-
--   **Apple Silicon (M1/M2/M3)**: Download the `aarch64.dmg` file
--   **Intel**: Download the `x64.dmg` file
-
-> **⚠️ IMPORTANT - macOS Users:**
->
-> macOS may block the app on first launch due to Gatekeeper security. If the app won't open:
->
-> **Option 1 - Right-click method (Recommended):**
->
-> 1. Right-click (or Control+click) on **silkrock copy.app** in your Applications folder
-> 2. Select **Open** from the menu
-> 3. Click **Open** in the dialog that appears
->
-> **Option 2 - Remove quarantine attribute (Advanced):**
->
-> Open Terminal and run:
->
-> ```bash
-> xattr -cr /Applications/silkrock\ copy.app
-> ```
->
-> This removes the quarantine flag that macOS applies to downloaded applications.
-
-### Linux
-
--   Download the `.AppImage.tar.gz` file (e.g., `silkrock-copy_1.0.5_amd64.AppImage.tar.gz`)
--   Extract and run the AppImage
+The app is signed with a Developer ID and notarized by Apple. When you open it for the first time, macOS asks once whether you want to open an app from the internet: click **Open**.
 
 ---
 
@@ -101,25 +72,9 @@ Get the latest version of silkrock copy for your platform:
 
 ## 📖 Installation
 
-### Windows
-
-1. Download the `.msi.zip` file
-2. Extract the `.msi` installer
-3. Run the installer and follow the prompts
-4. The app will appear in your Start Menu
-
-### macOS
-
 1. Download the `.dmg` file for your Mac (Apple Silicon or Intel)
 2. Open the `.dmg` file
 3. Drag **silkrock copy** to your Applications folder
-4. **Important**: See the macOS security warning above for first-time launch instructions
-
-### Linux
-
-1. Download the `.AppImage` file
-2. Make it executable: `chmod +x silkrock-copy_*.AppImage`
-3. Run it: `./silkrock-copy_*.AppImage`
 
 ---
 
@@ -174,11 +129,7 @@ The CSV files are optimized for Excel:
 
 ### Finding Your Reports
 
-Reports are saved to:
-
--   **Windows**: `C:\Users\[YourName]\Documents\SilkRock Reports\`
--   **macOS**: `~/Documents/SilkRock Reports/`
--   **Linux**: `~/Documents/SilkRock Reports/`
+Reports are saved to `~/Documents/SilkRock Reports/`.
 
 Each copy operation creates a timestamped folder containing all selected formats plus a `manifest.json` file.
 
@@ -188,23 +139,8 @@ You can customize report settings in **Settings → General → Copy Reports**.
 
 ## 📋 System Requirements
 
-### Windows
-
--   Windows 10 or later (64-bit)
--   4 GB RAM minimum
--   100 MB free disk space
-
-### macOS
-
--   macOS 10.13 (High Sierra) or later
--   Apple Silicon (M1/M2/M3) or Intel processor
--   4 GB RAM minimum
--   100 MB free disk space
-
-### Linux
-
--   64-bit Linux distribution
--   GTK3 support
+-   macOS 11 (Big Sur) or later
+-   Apple Silicon or Intel processor
 -   4 GB RAM minimum
 -   100 MB free disk space
 
