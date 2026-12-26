@@ -9,6 +9,9 @@ from box import APP, REPO
 RELEASE = (REPO / ".github/workflows/release.yml").read_text(encoding="utf-8")
 TESTS = (REPO / ".github/workflows/tests.yml").read_text(encoding="utf-8")
 KEYS = {"APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_SIGNING_IDENTITY", "APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID", "TAURI_PRIVATE_KEY"}
+ASKED = {"TAG": "version", "DRY_RUN": "dry_run", "REQUEST": "request", "BUILD": "build", "LIST": "list", "SIGNATURE": "signature"}
+# The sign job's three steps, in this order.
+ASKS, FETCHES, SIGNS = "Require the build's signature under what is asked for, and a version newer than every published one", "Take from the build exactly the files of its list", "Sign, notarize and staple both (scripts/sign-release.sh)"
 
 
 def without_comments(text):
@@ -25,10 +28,13 @@ def jobs(text):
 
 
 class Workflows(unittest.TestCase):
-    def test_a_release_starts_only_by_its_event_and_runs_only_on_main(self):
+    def test_a_release_starts_only_when_it_is_asked_for_and_runs_only_on_main(self):
         code = without_comments(RELEASE)
-        self.assertIn("\non:\n    repository_dispatch:\n        types: [release]\n\npermissions: {}\n", code)
-        self.assertNotRegex(code, "pull_request|workflow_dispatch|workflow_run|push:")
+        starts = code.split("\non:\n")[1].split("\npermissions: {}\n")[0]
+        self.assertEqual(re.findall(r"(?m)^    (\w+):", starts), ["workflow_dispatch"])
+        # All of it text: true and false would come as something else in one place than in the other.
+        self.assertEqual(re.findall(r"(?m)^            (\w+):\n                description: \".+\"\n                required: true\n                type: string$", starts), list(ASKED.values()))
+        self.assertEqual(len(re.findall(r"(?m)^            \w+:$", starts)), len(ASKED))
         self.assertEqual(list(jobs(RELEASE)), ["sign", "check", "publish"])
         for name, steps in jobs(RELEASE).items():
             self.assertRegex(steps[""], r"(?m)^        if: github\.ref == 'refs/heads/main'", name)
@@ -40,36 +46,35 @@ class Workflows(unittest.TestCase):
             self.assertEqual("environment: sign\n" in steps[""], job == "sign")
             for name, step in steps.items():
                 secrets = set(re.findall(r"secrets\.(\w+)", step))
-                signs = name == "Sign, notarize and staple both (scripts/sign-release.sh)"
-                self.assertEqual(secrets, KEYS if signs else set(), name)
-                self.assertFalse(signs and "github.token" in step)
+                self.assertEqual(secrets, {SIGNS: KEYS, FETCHES: {"BUILD_REPO", "BUILD_READ_TOKEN"}}.get(name, set()), name)
+                self.assertFalse(secrets and "github.token" in step)
                 self.assertNotIn("secrets[", step)
         self.assertNotIn("secrets", without_comments(TESTS))
-        # The build's signature is asked for before that.
+        # The build's signature is asked for first, and only its files come to the keys.
         order = list(jobs(RELEASE)["sign"])
-        self.assertLess(order.index("Require the build's signature under exactly these files"), order.index("Sign, notarize and staple both (scripts/sign-release.sh)"))
+        self.assertEqual(order[2:5], [ASKS, FETCHES, SIGNS])
 
-    def test_what_the_event_says_stands_in_no_command(self):
+    def test_what_is_asked_for_stands_in_no_command(self):
         for text in (RELEASE, TESTS):
             code = without_comments(text)
             for run in re.findall(r"(?m)^ +run: (.*(?:\n {18,}.*)*)", code):
                 self.assertNotIn("${{", run)
-        # Beside the run's name it reaches the step that checks its form, and the condition of publish.
-        places = re.findall(r"(?m)^ *([\w-]+): .*client_payload", without_comments(RELEASE))
-        self.assertEqual(places, ["run-name", "TAG", "DRY_RUN", "REQUEST", "if"])
-        # As JSON: the word "false" comes with its quotes, is no false, and nothing is signed for it.
-        self.assertIn("DRY_RUN: ${{ toJSON(github.event.client_payload.dry_run) }}\n", RELEASE)
+        # Beside the run's name it reaches the step that looks at its form, and the condition of publish.
+        places = re.findall(r"(?m)^ *([\w-]+): .*\binputs\.", without_comments(RELEASE))
+        self.assertEqual(places, ["run-name", *ASKED, "if"])
+        for name, asked in ASKED.items():
+            self.assertIn(f"{name}: ${{{{ inputs.{asked} }}}}\n", jobs(RELEASE)["sign"][ASKS])
 
     def test_only_a_release_is_published_and_only_after_the_check(self):
         publish = jobs(RELEASE)["publish"][""]
         self.assertIn("needs: [sign, check]\n", publish)
-        self.assertIn("if: github.ref == 'refs/heads/main' && needs.sign.outputs.publish == 'true' && github.event.client_payload.dry_run == false\n", publish)
-        self.assertIn("publish: ${{ steps.verified.outputs.publish }}\n", jobs(RELEASE)["sign"][""])
+        self.assertIn("if: github.ref == 'refs/heads/main' && needs.sign.outputs.publish == 'true' && inputs.dry_run == 'false'\n", publish)
+        self.assertIn("publish: ${{ steps.asked.outputs.publish }}\n", jobs(RELEASE)["sign"][""])
 
     def test_ends_within_the_hour_and_a_half_the_start_waits(self):
         limits = {job: int(re.search(r"(?m)^        timeout-minutes: (\d+)$", steps[""])[1]) for job, steps in jobs(RELEASE).items()}
         self.assertLessEqual(sum(limits.values()), 90)
-        step = int(re.search(r"timeout-minutes: (\d+)", jobs(RELEASE)["sign"]["Sign, notarize and staple both (scripts/sign-release.sh)"])[1])
+        step = int(re.search(r"timeout-minutes: (\d+)", jobs(RELEASE)["sign"][SIGNS])[1])
         self.assertLess(step, limits["sign"])
         apple = int(re.search(r"(?m)^APPLE_MINUTES=(\d+)$", (REPO / "scripts/sign-release.sh").read_text())[1])
         self.assertLess(2 * apple, step)

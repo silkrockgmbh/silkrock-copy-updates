@@ -21,6 +21,8 @@ REPO = Path(__file__).resolve().parent.parent
 APP = json.loads((REPO / "app.json").read_text(encoding="utf-8"))
 PRODUCT = APP["name"]
 REPOSITORY = "silkrockgmbh/silkrock-copy-updates"
+# Where these tests' app is built, and the only token that reads there.
+BUILD_REPO, BUILD_TOKEN = "somebody/a-build", "a-token-that-reads-the-build"
 
 # A key made for these tests by `tauri signer generate` (Tauri 1.6.3, empty password). It signs nothing else.
 TEST_KEY = "dW50cnVzdGVkIGNvbW1lbnQ6IHJzaWduIGVuY3J5cHRlZCBzZWNyZXQga2V5ClJXUlRZMEl5VlFuMCtuN1hFYk4ydVdTWTJWYTl2UEpPQzhhNDFFVXQwSjZjd29QeUhiTUFBQkFBQUFBQUFBQUFBQUlBQUFBQTN1SnhKNHNCSkgxZFQ3N0cvTlVNM0xmclpBQXVGblBXUHdqelRNQjViUmd6a3IyZkhHNFF1RHg3QlE2QU1xZS9NRmhGdDhzQWVEeWg0dnhTRDlVYmZDemRYdGJYc0N4dGJjb1FlNnlzakJGZ2dwTTFlWFJ4amxzRlpUUlc0MjZud1ROc0s3clNOUWc9Cg=="
@@ -164,10 +166,12 @@ class Box(unittest.TestCase):
 
 
 class GitHub:
-    """A stand-in for GitHub, as far as release.py asks it: one repository's releases, their files, its tags."""
+    """A stand-in for GitHub, as far as release.py asks it: one repository's releases, their files, its tags; and what a build left."""
 
     def __init__(self, test):
         self.releases, self.tags, self.main, self.asked, self.fails, self.latest = [], {}, {"main-1", "main-2"}, [], [], None
+        # Questions that are done, but whose answer gets lost; and the build's artifacts.
+        self.loses, self.left = [], []
         # Somebody else with a right to write: called with every question before it is answered, and after.
         self.before = self.after = lambda method, path: None
         self.ids = 100
@@ -189,6 +193,10 @@ class GitHub:
                 github.before(self.command, self.path)
                 code, said, where = github.say(self.command, self.path, body, self.headers)
                 github.after(self.command, self.path)
+                lost = next((part for part in github.loses if code < 400 and part in f"{self.command} {self.path}"), None)
+                if lost:
+                    github.loses.remove(lost)
+                    code, said, where = 502, {}, None
                 data = said if isinstance(said, bytes) else b"" if said is None else json.dumps(said).encode()
                 self.send_response(code)
                 if where:
@@ -220,6 +228,10 @@ class GitHub:
     def put(self, release, name, data):
         release["assets"] = [a for a in release["assets"] if a["name"] != name]
         release["assets"].append({"id": self.new(), "name": name, "size": len(data), "digest": f"sha256:{hashlib.sha256(data).hexdigest()}", "data": data})
+
+    def leave(self, data, name="apps", run="1234567890", **change):
+        """An artifact of a build's run."""
+        self.left.append({"id": self.new(), "name": name, "size_in_bytes": len(data), "expired": False, "run": run, "data": data, **change})
 
     def by_id(self, id):
         return next((r for r in self.releases if r["id"] == int(id)), None)
@@ -253,7 +265,19 @@ class GitHub:
                 asset = next((a for a in release["assets"] if a["name"] == parts[-1]), None)
             return (302, None, f"{self.url}/storage/{asset['id']}") if asset else (404, {}, None)
         if parts[0] == "storage":
-            return 200, next(a["data"] for r in self.releases for a in r["assets"] if a["id"] == int(parts[1])), None
+            return 200, next(a["data"] for r in [{"assets": self.left}, *self.releases] for a in r["assets"] if a["id"] == int(parts[1])), None
+        if url.path.startswith(f"/repos/{BUILD_REPO}/actions/"):
+            if headers.get("Authorization") != f"Bearer {BUILD_TOKEN}":
+                return 404, {}, None
+            # (GitHub does so here, where a release's files need just this word.)
+            if headers.get("Accept") == "application/octet-stream":
+                return 415, {}, None
+            what = parts[4:]
+            if what[0] == "runs" and what[2:] == ["artifacts"]:
+                left = [self.asset(a) for a in self.left if a["run"] == what[1] and a["name"] == query["name"][0]]
+                return 200, {"total_count": len(left), "artifacts": left}, None
+            if what[0] == "artifacts" and what[2:] == ["zip"]:
+                return 302, None, f"{self.url}/storage/{what[1]}"
         if not (headers.get("Authorization") or "").startswith("Bearer "):
             return 401, {}, None
         if parts[0] == "uploads":
@@ -262,11 +286,16 @@ class GitHub:
                 return 422, {"errors": [{"code": "already_exists"}]}, None
             self.put(release, name, body)
             return 201, self.asset(release["assets"][-1]), None
-        assert url.path.startswith(api), path
+        if not url.path.startswith(api):
+            return 404, {}, None
         what = url.path[len(api):].split("/")
         if method == "GET" and what == ["releases"]:
             page, size = int(query["page"][0]), int(query["per_page"][0])
             return 200, [self.seen(r) for r in self.releases][(page - 1) * size : page * size], None
+        if method == "POST" and what == ["releases"]:
+            asked = json.loads(body)
+            assert asked["draft"] and asked["target_commitish"] == "main", asked
+            return 201, self.seen(self.release(asked["tag_name"], draft=True, name=asked["name"])), None
         if method == "GET" and what == ["releases", "latest"]:
             return (200, self.seen(live), None) if live else (404, {}, None)
         if what[:2] == ["releases", "assets"]:

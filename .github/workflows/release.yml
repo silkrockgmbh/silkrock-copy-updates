@@ -1,31 +1,54 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 name: Release
 # (Whoever starts it finds its run by the request.)
-run-name: Release ${{ github.event.client_payload.version }} (${{ github.event.client_payload.request }})
+run-name: Release ${{ inputs.version }} (${{ inputs.request }})
 
 # Signs, checks and publishes a version of silkrock copy. The app is built
-# elsewhere, without any key, and handed over in a draft release of this
-# repository, with a list of the files that the build signed (release.txt).
+# elsewhere, without any key. The build signs a list of its files, and whoever
+# starts this workflow passes the list and its signature on.
 #
-#   sign     takes the files, proves that the build signed them,    [environment "sign": Apple's
-#            signs and notarizes both apps, puts them into the       and the updater's keys]
-#            draft
+#   sign     proves that the build signed the list, takes the files  [environment "sign": Apple's and the updater's
+#            it names from the build, signs and notarizes both apps,  keys; what it takes to read the build's files]
+#            puts them into a draft release
 #   check    reads them once more, as installed apps would get them
 #   publish  the draft goes live, if it holds those files and nothing else
 #
-# The draft only carries files, and the event only asks. Whoever can write to
-# this repository's releases can change the one and send the other, so nothing is
-# signed without the build's signature under exactly these files and this
-# version, and nothing is published but the sums that the sign job names. What
-# runs here is main's (scripts/release.py, scripts/sign-release.sh); nothing that
-# was handed over is ever run.
+# The inputs only ask, and the draft only carries files. So nothing is signed
+# without the build's signature under exactly these files and this version, and
+# nothing is published but the sums that the sign job names. Who may start this
+# needs no right to write here. What runs here is main's (scripts/release.py,
+# scripts/sign-release.sh); nothing that was built elsewhere is ever run.
 #
 # Everybody can read this repository and its runs: so there is no workflow
 # artifact (anybody could take it), and no output says more than it must.
 on:
-    # Always runs the workflow of main, whoever sends it.
-    repository_dispatch:
-        types: [release]
+    # (All of them text: scripts/release.py looks at their form.)
+    workflow_dispatch:
+        inputs:
+            version:
+                description: "The version, with its v (v2.3.0)"
+                required: true
+                type: string
+            dry_run:
+                description: "true: sign and check, publish nothing. false: a release"
+                required: true
+                type: string
+            request:
+                description: "32 small hex digits, by which whoever starts it finds the run"
+                required: true
+                type: string
+            build:
+                description: "The number of the build's run"
+                required: true
+                type: string
+            list:
+                description: "The build's release.txt, as it is"
+                required: true
+                type: string
+            signature:
+                description: "The build's release.txt.sig, as it is"
+                required: true
+                type: string
 
 permissions: {}
 
@@ -47,42 +70,40 @@ jobs:
         environment: sign
         timeout-minutes: 68
         permissions:
-            # GitHub shows a draft only to who may change it.
+            # The draft: GitHub shows one only to who may change it.
             contents: write
         outputs:
             tag: ${{ steps.asked.outputs.tag }}
-            before: ${{ steps.taken.outputs.before }}
-            draft: ${{ steps.taken.outputs.draft }}
-            publish: ${{ steps.verified.outputs.publish }}
+            before: ${{ steps.asked.outputs.before }}
+            publish: ${{ steps.asked.outputs.publish }}
             sums: ${{ steps.signed.outputs.sums }}
+            draft: ${{ steps.put.outputs.draft }}
         steps:
             - name: Check out
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   persist-credentials: false
 
-            - name: Refuse anything but a version, a dry run or not, and a request
+            - name: Require the build's signature under what is asked for, and a version newer than every published one
               id: asked
               env:
-                  TAG: ${{ github.event.client_payload.version }}
-                  # (As JSON: the word "false" is none of the two, and publish below would not take it for one.)
-                  DRY_RUN: ${{ toJSON(github.event.client_payload.dry_run) }}
-                  REQUEST: ${{ github.event.client_payload.request }}
+                  GH_TOKEN: ${{ github.token }}
+                  TAG: ${{ inputs.version }}
+                  DRY_RUN: ${{ inputs.dry_run }}
+                  REQUEST: ${{ inputs.request }}
+                  BUILD: ${{ inputs.build }}
+                  LIST: ${{ inputs.list }}
+                  SIGNATURE: ${{ inputs.signature }}
               run: python3 -B scripts/release.py asked
 
-            - name: Require a version newer than every published one, and take the files from its draft
-              id: taken
+            # The one step that can read the build's files. It has no key, and the step with the keys has nothing of this.
+            - name: Take from the build exactly the files of its list
               env:
-                  GH_TOKEN: ${{ github.token }}
-                  TAG: ${{ steps.asked.outputs.tag }}
-              run: python3 -B scripts/release.py take "$RUNNER_TEMP/handed-over"
-
-            - name: Require the build's signature under exactly these files
-              id: verified
-              env:
-                  TAG: ${{ steps.asked.outputs.tag }}
-                  DRY_RUN: ${{ steps.asked.outputs.dry_run }}
-              run: python3 -B scripts/release.py verify "$RUNNER_TEMP/handed-over" "$RUNNER_TEMP/apps"
+                  GH_TOKEN: ${{ secrets.BUILD_READ_TOKEN }}
+                  BUILD_REPO: ${{ secrets.BUILD_REPO }}
+                  BUILD: ${{ steps.asked.outputs.build }}
+                  LIST: ${{ steps.asked.outputs.list }}
+              run: python3 -B scripts/release.py fetch "$RUNNER_TEMP/handed-over" "$RUNNER_TEMP/apps"
 
             # (A limit of its own, below the job's: the step then fails, where a job past its limit counts as cancelled.)
             - name: Sign, notarize and staple both (scripts/sign-release.sh)
@@ -101,7 +122,7 @@ jobs:
 
             - name: Say how to go on
               if: failure()
-              run: echo "::error::Nothing is published. When the reason above is gone, hand the same files over again; that needs no new build."
+              run: echo "::error::Nothing is published. When the reason above is gone, start it again with the same inputs; that needs no new build."
 
             # The sums reach the other jobs through GitHub: they take these files or none.
             - name: Write latest.json, and the sums of what was signed
@@ -110,11 +131,11 @@ jobs:
                   TAG: ${{ steps.asked.outputs.tag }}
               run: python3 -B scripts/release.py write "$RUNNER_TEMP/files" "$RUNNER_TEMP/handed-over/notes.md"
 
-            - name: Put the signed files into the draft
+            - name: Put the signed files, and nothing else, into the version's draft
+              id: put
               env:
                   GH_TOKEN: ${{ github.token }}
                   TAG: ${{ steps.asked.outputs.tag }}
-                  DRAFT: ${{ steps.taken.outputs.draft }}
                   SUMS: ${{ steps.signed.outputs.sums }}
               run: python3 -B scripts/release.py put "$RUNNER_TEMP/files"
 
@@ -150,11 +171,11 @@ jobs:
                   BEFORE: ${{ needs.sign.outputs.before }}
               run: python3 -B scripts/check-update-files.py "$RUNNER_TEMP/files" --from "$BEFORE" --version "$TAG"
 
-    # Only what the build signed as a release, and only when a release was asked for: a dry run ends here, with every file still in its draft.
+    # Only what the build signed as a release, and only when a release was asked for: a dry run ends here, with the signed files in its draft.
     publish:
         name: Publish
         needs: [sign, check]
-        if: github.ref == 'refs/heads/main' && needs.sign.outputs.publish == 'true' && github.event.client_payload.dry_run == false
+        if: github.ref == 'refs/heads/main' && needs.sign.outputs.publish == 'true' && inputs.dry_run == 'false'
         runs-on: ubuntu-latest
         timeout-minutes: 10
         permissions:

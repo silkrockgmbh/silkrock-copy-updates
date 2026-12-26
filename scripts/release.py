@@ -3,27 +3,28 @@
 
 In the order the workflow does it:
 
-    scripts/release.py asked                    what the event asks for has the one form it may have
-    scripts/release.py take <folder>            the five handed-over files, from the draft into <folder>
-    scripts/release.py verify <folder> <apps>   the build signed exactly these files; the two apps go to <apps>
+    scripts/release.py asked                    what is asked for has its one form, the build signed it, and it is a new version
+    scripts/release.py fetch <folder> <apps>    the build's files: notes.md into <folder>, the two apps into <apps>
     scripts/release.py write <folder> <notes>   latest.json beside the six signed files, and the sums of all seven
-    scripts/release.py put <folder>             the seven, from <folder> into the draft
+    scripts/release.py put <folder>             the seven, from <folder> into a draft release that holds nothing else
     scripts/release.py take-signed <folder>     the seven, from the draft into <folder>
     scripts/release.py publish                  the draft goes live, if it holds the seven and nothing else
 
-The app is built elsewhere and handed over as a draft release here: app-aarch64.tar,
-app-x64.tar, notes.md, release.txt (the version and the three sums) and
-release.txt.sig, the build's signature under it. Whoever can write to this
-repository's releases can put anything into a draft, and can ask for a release.
-So nothing of it is believed but what the build signed (release-signer.pub, on
+The app is built elsewhere. The build signs a list (the version, whether it is a
+dry run, and the sums of app-aarch64.tar, app-x64.tar and notes.md) and leaves
+these files with it, as release.txt, in its run's artifact "apps". The list and
+its signature come with the question. Who may start this workflow can ask for
+anything, so nothing is believed but what the build signed (release-signer.pub, on
 main): these files, for this version, for a release or for a dry run. The version
 must be newer than any that was published, as an old signed list stays signed.
 What was signed here goes on by its sums, from job to job through GitHub, never
 through the draft: the draft only carries the files.
 
-It reads TAG (the version with its v), DRY_RUN and REQUEST from the event, DRAFT
-(the draft's number) and SUMS (as shasum writes them) from the job before, and
-GH_TOKEN, the job's own token. What it finds goes to GITHUB_OUTPUT.
+It reads TAG (the version with its v), DRY_RUN, REQUEST, BUILD (the number of the
+build's run), LIST and SIGNATURE from the question, BUILD_REPO (owner/name of the
+build's repository), DRAFT (the draft's number) and SUMS (as shasum writes them)
+from the job before, and GH_TOKEN: the job's own token, but for `fetch` the one
+that may read the build's artifacts. What it finds goes to GITHUB_OUTPUT.
 
 Everybody can read what this prints.
 """
@@ -33,24 +34,28 @@ import http.client
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 
 from app import APP, HOME, PLATFORMS, ROOT, address, image, update
 
-API = f"{os.environ.get('GITHUB_API_URL', 'https://api.github.com')}/repos/{'/'.join(HOME.split('/')[-2:])}"
+REPOS = f"{os.environ.get('GITHUB_API_URL', 'https://api.github.com')}/repos"
+API = f"{REPOS}/{'/'.join(HOME.split('/')[-2:])}"
 MB = 1 << 20
 VERSION = re.compile(r"v(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})")
-# What release.txt names, in this order, and the most each may weigh.
+# What the build's list names, in this order, and the most each may weigh: with the list itself no more than 600 MB, and packed no more than PACKED.
 LISTED = {"app-aarch64.tar": 250 * MB, "app-x64.tar": 250 * MB, "notes.md": 100_000}
-HANDED_OVER = {**LISTED, "release.txt": 1000, "release.txt.sig": 4000}
+BUILT = {**LISTED, "release.txt": 1000}
+PACKED = 400 * MB
 LIST = re.compile(
-    rf"{re.escape(APP['name'])} (?P<tag>v[0-9.]+)(?P<dry> dry run)?\n{''.join(f'([0-9a-f]{{64}})  {re.escape(name)}{chr(10)}' for name in LISTED)}".encode()
+    rf"{re.escape(APP['name'])} (?P<tag>v[0-9.]+)(?P<dry> dry run)?\n{''.join(f'([0-9a-f]{{64}})  {re.escape(name)}{chr(10)}' for name in LISTED)}"
 )
 # The build's signer: who (as ssh-keygen names it), for what, and the only form release-signer.pub may have.
 SIGNER, PURPOSE = "silkrock-copy-build", "silkrock-copy-release"
@@ -104,25 +109,17 @@ def patiently(what, attempt):
     raise Refused(f"GitHub does not {what} ({why}). Later, start again.")
 
 
-def github(method, path, body=None, want="id"):
+def ask(method, url, body=None, want="id"):
     """GitHub's answer, with `want` in it (or a list)."""
+    with once(method, url, None if body is None else json.dumps(body).encode()) as answer:
+        said = json.loads(answer.read())
+    if not (isinstance(said, list) if want is list else isinstance(said, dict) and want in said):
+        raise ValueError
+    return said
 
-    def attempt():
-        try:
-            with once(method, f"{API}/{path}", None if body is None else json.dumps(body).encode()) as answer:
-                said = answer.read()
-        except urllib.error.HTTPError as e:
-            if method == "DELETE" and e.code == 404:
-                return None  # An earlier try did it, and its answer got lost.
-            raise
-        if method == "DELETE":
-            return None
-        said = json.loads(said)
-        if not (isinstance(said, list) if want is list else isinstance(said, dict) and want in said):
-            raise ValueError
-        return said
 
-    return patiently(f"answer {method} {path}", attempt)
+def github(method, path, body=None, want="id"):
+    return patiently(f"answer {method} {path}", lambda: ask(method, f"{API}/{path}", body, want))
 
 
 def releases():
@@ -139,21 +136,41 @@ def assets(draft):
     return github("GET", f"releases/{draft}/assets?per_page=100", want=list)
 
 
-def download(asset, path, most):
-    """One file of a draft."""
-
+def remove(asset):
     def attempt():
-        size = 0
-        with once("GET", f"{API}/releases/assets/{int(asset['id'])}", headers={"Accept": "application/octet-stream"}) as answer, open(path, "wb") as file:
-            while block := answer.read(MB):
-                size += len(block)
-                if size > most:
-                    raise Refused(f"{path.name} is bigger than it can be.")
-                file.write(block)
-        if size != asset["size"]:
-            raise ValueError
+        try:
+            once("DELETE", f"{API}/releases/assets/{asset['id']}").close()
+        except urllib.error.HTTPError as e:
+            if e.code != 404:  # (Then an earlier try did it, and its answer got lost.)
+                raise
+
+    patiently("take a file out of the draft", attempt)
+
+
+def pour(source, path, most):
+    """All of `source` into a file, counted while it comes."""
+    size = 0
+    with open(path, "wb") as file:
+        while block := source.read(MB):
+            size += len(block)
+            if size > most:
+                raise Refused(f"{path.name} is bigger than it can be.")
+            file.write(block)
+    return size
+
+
+def download(url, path, size, most, **headers):
+    def attempt():
+        with once("GET", url, headers=headers) as answer:
+            if pour(answer, path, most) != size:
+                raise ValueError
 
     patiently(f"give {path.name}", attempt)
+
+
+def take(asset, path, most):
+    """One file of the draft."""
+    download(f"{API}/releases/assets/{int(asset['id'])}", path, asset["size"], most, Accept="application/octet-stream")
 
 
 def upload(draft, path):
@@ -164,7 +181,7 @@ def upload(draft, path):
         # (Also what a broken upload left.)
         for asset in assets(draft):
             if asset["name"] == path.name:
-                github("DELETE", f"releases/assets/{asset['id']}")
+                remove(asset)
         with open(path, "rb") as file:
             headers = {"Content-Type": "application/octet-stream", "Content-Length": str(path.stat().st_size)}
             with once("POST", f"{where}?name={path.name}", file, headers, timeout=300) as answer:
@@ -226,6 +243,20 @@ def newer(tag, own=None):
     return before, others[before]
 
 
+def draft_of(tag):
+    """The number of the version's draft, or None. (Known by its tag or by its name: one of the two may be missing.)"""
+    drafts = [r["id"] for r in releases() if r["draft"] and (r["tag_name"] == tag or r["name"] == f"{APP['name']} {tag}")]
+    if len(drafts) > 1:
+        raise Refused(f"there are {len(drafts)} drafts of {tag}, and nobody could say which one counts. Delete them, then start again.")
+    return drafts[0] if drafts else None
+
+
+def make_draft(tag):
+    """The version's draft: the one that is there (also from a try whose answer got lost), or a new one."""
+    new = {"tag_name": tag, "target_commitish": "main", "name": f"{APP['name']} {tag}", "draft": True, "prerelease": False}
+    return patiently("make the draft", lambda: draft_of(tag) or ask("POST", f"{API}/releases", new)["id"])
+
+
 def on_main(tag):
     """The version's tag, if it is there already, names a commit of main: its source is what the release's page offers."""
     ref = next((r["object"] for r in github("GET", f"git/matching-refs/tags/{tag}", want=list) if r["ref"] == f"refs/tags/{tag}"), None)
@@ -237,67 +268,86 @@ def on_main(tag):
 
 
 def asked():
-    tag, dry_run, request = (os.environ[name] for name in ("TAG", "DRY_RUN", "REQUEST"))
+    tag, dry_run, request, build, listed, signature = (os.environ[name] for name in ("TAG", "DRY_RUN", "REQUEST", "BUILD", "LIST", "SIGNATURE"))
     if not VERSION.fullmatch(tag):
         raise Refused(f"{ascii(tag[:40])} is no version. Write it like v2.3.0.")
     if dry_run not in ("true", "false"):
         raise Refused(f"dry_run is true or false, not {ascii(dry_run[:40])}.")
     if not re.fullmatch("[0-9a-f]{32}", request):
         raise Refused("the request is no number of 32 small hex digits.")
-    print(f"{'Dry run of' if dry_run == 'true' else 'Release'} {tag}.")
-    output(tag=tag, dry_run=dry_run)
-
-
-def take(folder):
-    tag = os.environ["TAG"]
-    before, _ = newer(tag)
-    drafts = [r["id"] for r in releases() if r["draft"] and (r["tag_name"] == tag or r["name"] == f"{APP['name']} {tag}")]
-    if len(drafts) != 1:
-        raise Refused(f"there are {len(drafts)} drafts of {tag}, not one." + (" Delete all of them, then hand the files over again." if drafts else ""))
-    there = {asset["name"]: asset for asset in assets(drafts[0])}
-    folder.mkdir()
-    for name, most in HANDED_OVER.items():
-        if name not in there:
-            raise Refused(f"the draft holds no {name}.")
-        download(there[name], folder / name, most)
-        print(f"Took {name}.", flush=True)
-    output(draft=drafts[0], before=before)
-
-
-def verify(folder, apps):
-    tag, dry_run = os.environ["TAG"], os.environ["DRY_RUN"] == "true"
+    if not re.fullmatch("[0-9]{1,20}", build):
+        raise Refused("the build is no number of a run.")
     signer = ROOT / "release-signer.pub"
     if not SIGNER_LINE.fullmatch(signer.read_text(encoding="utf-8")):
         raise Refused("release-signer.pub does not hold the one line with the key of the build's signer. Without it nothing can be signed or published.")
-    listed = (folder / "release.txt").read_bytes()
-    # The signature first: until then nothing in the files is looked at.
-    proof = subprocess.run(
-        ["/usr/bin/ssh-keygen", "-Y", "verify", "-f", str(signer), "-I", SIGNER, "-n", PURPOSE, "-s", str(folder / "release.txt.sig")],
-        input=listed, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    if proof.returncode != 0:
-        raise Refused("the build did not sign this release.txt.")
+    # (On its way here the list may lose its last line end, and nothing else.)
+    listed += "" if listed.endswith("\n") else "\n"
+    with tempfile.TemporaryDirectory() as temp:
+        proof = Path(temp) / "release.txt.sig"
+        proof.write_bytes(os.fsencode(signature))
+        # The signature first: until then nothing in the list is looked at.
+        verified = subprocess.run(
+            ["/usr/bin/ssh-keygen", "-Y", "verify", "-f", str(signer), "-I", SIGNER, "-n", PURPOSE, "-s", str(proof)],
+            input=os.fsencode(listed), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    if verified.returncode != 0:
+        raise Refused("the build did not sign this list.")
     said = LIST.fullmatch(listed)
     if not said:
-        raise Refused("release.txt does not have its one form.")
-    if said["tag"].decode() != tag:
-        raise Refused(f"the build signed these files for {said['tag'].decode()}, not for {tag}.")
-    if bool(said["dry"]) != dry_run:
-        raise Refused(f"the build signed these files for a {'dry run' if said['dry'] else 'release'}, but a {'dry run' if dry_run else 'release'} was asked for.")
-    for name, digest in zip(LISTED, said.groups()[2:]):
-        if sha256(folder / name) != digest.decode():
+        raise Refused("the list does not have its one form.")
+    if said["tag"] != tag:
+        raise Refused(f"the build signed this list for {said['tag']}, not for {tag}.")
+    asked_for, signed_for = ("dry run" if dry else "release" for dry in (dry_run == "true", said["dry"]))
+    if asked_for != signed_for:
+        raise Refused(f"the build signed this list for a {signed_for}, but a {asked_for} was asked for.")
+    before, _ = newer(tag)
+    draft_of(tag)  # (Refuses two of them, before an hour of work.)
+    print(f"The build signed this list for a {asked_for} of {tag}.")
+    output(tag=tag, build=build, list=listed, before=before, publish="false" if said["dry"] else "true")
+
+
+def fetch(folder, apps):
+    listed = os.environ["LIST"]
+    files = {name: (apps if name.endswith(".tar") else folder) / name for name in BUILT}
+
+    def plain(entry):
+        # (Packed in another way it could not be unpacked, and counted, a little at a time.)
+        return stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG) and entry.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+
+    # What goes wrong here says neither whose files these are nor where they lie.
+    try:
+        build = f"{REPOS}/{os.environ['BUILD_REPO']}/actions"
+        look = f"{build}/runs/{os.environ['BUILD']}/artifacts?name=apps&per_page=100"
+        left = patiently("show the build's files to BUILD_READ_TOKEN", lambda: ask("GET", look, want="artifacts"))["artifacts"]
+        left = [a for a in left if a["name"] == "apps" and not a["expired"]]
+        if len(left) != 1:
+            raise Refused(f"the build's run holds {len(left)} artifacts with the name apps, not one. (After some days GitHub removes them.)")
+        folder.mkdir()
+        apps.mkdir()
+        with tempfile.TemporaryDirectory() as temp:
+            packed = Path(temp) / "apps.zip"
+            download(f"{build}/artifacts/{int(left[0]['id'])}/zip", packed, left[0]["size_in_bytes"], PACKED)
+            with zipfile.ZipFile(packed) as archive:
+                if sorted(e.filename for e in archive.infolist()) != sorted(BUILT) or not all(map(plain, archive.infolist())):
+                    raise Refused(f"the build did not leave exactly the files {', '.join(BUILT)}.")
+                for name, most in BUILT.items():
+                    with archive.open(name) as file:
+                        pour(file, files[name], most)
+    except Refused:
+        raise
+    except Exception as e:
+        raise Refused(f"the build's files cannot be read ({type(e).__name__}).") from None
+    if files["release.txt"].read_bytes() != listed.encode():
+        raise Refused("the build's release.txt is not the list that was asked for.")
+    for name, digest in zip(LISTED, LIST.fullmatch(listed).groups()[2:]):
+        if sha256(files[name]) != digest:
             raise Refused(f"{name} is not the file the build signed.")
     try:
-        if not (folder / "notes.md").read_bytes().decode().strip():
+        if not files["notes.md"].read_bytes().decode().strip():
             raise ValueError
     except ValueError:
         raise Refused("notes.md holds no text for the people who get the update.") from None
-    apps.mkdir()
-    for name in LISTED:
-        if name.endswith(".tar"):
-            (folder / name).rename(apps / name)
-    print(f"The build signed exactly these files, for a {'dry run' if dry_run else 'release'} of {tag}.")
-    output(publish="false" if dry_run else "true")
+    print("These are exactly the files the build signed.")
 
 
 def write(folder, notes):
@@ -320,13 +370,17 @@ def write(folder, notes):
 
 
 def put(folder):
-    draft, sums = os.environ["DRAFT"], sums_of(os.environ["TAG"])
+    tag = os.environ["TAG"]
+    sums = sums_of(tag)
+    draft = make_draft(tag)
+    for asset in assets(draft):
+        remove(asset)
     for name in sums:
         upload(draft, folder / name)
         print(f"Put {name} into the draft.", flush=True)
-    there = holds(draft)
-    if {name: there.get(name) for name in sums} != sums:
-        raise Refused("the draft does not hold the files that were signed.")
+    if holds(draft) != sums:
+        raise Refused("the draft does not hold exactly the files that were signed.")
+    output(draft=draft)
 
 
 def take_signed(folder):
@@ -336,7 +390,7 @@ def take_signed(folder):
     for name, digest in sums.items():
         if name not in there:
             raise Refused(f"the draft holds no {name}.")
-        download(there[name], folder / name, 250 * MB)
+        take(there[name], folder / name, 250 * MB)
         if sha256(folder / name) != digest:
             raise Refused(f"{name} is not the file that was signed.")
         print(f"Took {name}.", flush=True)
@@ -366,24 +420,19 @@ def found(sums):
 def publish():
     tag, draft = os.environ["TAG"], int(os.environ["DRAFT"])
     sums = sums_of(tag)
-    newer(tag, draft)
     on_main(tag)
     there = {asset["name"]: asset for asset in assets(draft)}
-    odd = len(set(there) - set(sums) - set(HANDED_OVER))
-    if odd or not set(sums) <= set(there):
-        raise Refused(f"the draft does not hold the seven signed files, or holds others ({odd}) that nobody handed over.")
+    if set(there) != set(sums):
+        raise Refused("the draft does not hold exactly the seven signed files.")
     for name in sums:
         if name.endswith((".dmg", ".tar.gz")) and not 10_000_000 <= there[name]["size"] <= 200_000_000:
             raise Refused(f"{name} has {there[name]['size']} bytes, which is no app.")
     with tempfile.TemporaryDirectory() as temp:
         latest = Path(temp) / "latest.json"
-        download(there["latest.json"], latest, MB)
+        take(there["latest.json"], latest, MB)
         if sha256(latest) != sums["latest.json"]:
             raise Refused("latest.json is not the file that was signed.")
         notes = json.loads(latest.read_bytes())["notes"]
-    # The handed-over files have done their work.
-    for name in set(there) & set(HANDED_OVER):
-        github("DELETE", f"releases/assets/{there[name]['id']}")
 
     # The last moment to see that another version went live meanwhile, or that somebody changed the draft.
     before, back = newer(tag, draft)
@@ -421,13 +470,13 @@ def publish():
     print(f"Installed apps find {tag}.")
 
 
-COMMANDS = {"asked": (asked, 0), "take": (take, 1), "verify": (verify, 2), "write": (write, 2), "put": (put, 1), "take-signed": (take_signed, 1), "publish": (publish, 0)}
+COMMANDS = {"asked": (asked, 0), "fetch": (fetch, 2), "write": (write, 2), "put": (put, 1), "take-signed": (take_signed, 1), "publish": (publish, 0)}
 
 
 def main(args):
     command, count = COMMANDS.get(args[0] if args else "", (None, 0))
     if not command or len(args) != 1 + count:
-        print("Usage: scripts/release.py asked | take <folder> | verify <folder> <apps> | write <folder> <notes> | put <folder> | take-signed <folder> | publish", file=sys.stderr)
+        print("Usage: scripts/release.py asked | fetch <folder> <apps> | write <folder> <notes> | put <folder> | take-signed <folder> | publish", file=sys.stderr)
         return 2
     try:
         command(*map(Path, args[1:]))

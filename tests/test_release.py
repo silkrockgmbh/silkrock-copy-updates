@@ -1,14 +1,15 @@
-"""scripts/release.py beside a stand-in for GitHub: a release from the event to what installed apps find, and everything somebody with a right to write here could try."""
+"""scripts/release.py beside a stand-in for GitHub: a release from what is asked for to what installed apps find, and everything somebody could try who may start one, or write here."""
 
 import hashlib
+import io
 import json
 import subprocess
 import unittest
+import zipfile
 
-from box import REPO, REPOSITORY, Box, GitHub
+from box import BUILD_REPO, BUILD_TOKEN, REPO, REPOSITORY, Box, GitHub
 
 SEVEN = ["latest.json", "silkrock.copy_2.3.0_aarch64.dmg", "silkrock.copy_2.3.0_x64.dmg", "silkrock.copy_aarch64.app.tar.gz", "silkrock.copy_aarch64.app.tar.gz.sig", "silkrock.copy_x64.app.tar.gz", "silkrock.copy_x64.app.tar.gz.sig"]
-FIVE = ["app-aarch64.tar", "app-x64.tar", "notes.md", "release.txt", "release.txt.sig"]
 NOTES = '- "Sicherer" für Karten.\n- Faster `touch ran` $(touch ran).\n'
 TOKEN = "a-token-of-this-job"
 
@@ -22,7 +23,7 @@ class Release(Box):
         super().setUp()
         self.github = GitHub(self)
         self.app(endpoints=[f"{self.github.url}/{REPOSITORY}/releases/latest/download/latest.json"])
-        self.env.update(GITHUB_API_URL=self.github.url, GITHUB_OUTPUT=str(self.t / "output"), TAG="v2.3.0", DRY_RUN="false", REQUEST="0123456789abcdef" * 2)
+        self.env.update(GITHUB_API_URL=self.github.url, GITHUB_OUTPUT=str(self.t / "output"), TAG="v2.3.0", DRY_RUN="false", REQUEST="0123456789abcdef" * 2, BUILD="1234567890")
         self.key = self.new_key("key")
         (self.root / "release-signer.pub").write_text(self.line(self.key))
         for tag in ("v1.9.3", "v2.0.2"):
@@ -41,7 +42,7 @@ class Release(Box):
         return f'silkrock-copy-build namespaces="silkrock-copy-release" {" ".join(key.with_suffix(".pub").read_text().split()[:2])}\n'
 
     def hand_over(self, tag="v2.3.0", dry=False, key=None, purpose="silkrock-copy-release", listed=None, **change):
-        """The five files in a draft. `listed`: what is signed instead of the list; the rest: other files than those that were signed."""
+        """What the build leaves, and its signed list among what is asked for. `listed`: what is signed instead of the list; the rest: other files than those that were signed."""
         files = {"app-aarch64.tar": b"arm", "app-x64.tar": b"intel", "notes.md": NOTES.encode()}
         text = f"silkrock copy {tag}{' dry run' if dry else ''}\n" + "".join(f"{sha256(files[name])}  {name}\n" for name in files)
         text = listed(text) if listed else text
@@ -49,51 +50,65 @@ class Release(Box):
         path.write_bytes(text.encode())
         (self.t / "release.txt.sig").unlink(missing_ok=True)
         subprocess.run(["/usr/bin/ssh-keygen", "-q", "-Y", "sign", "-f", str(key or self.key), "-n", purpose, str(path)], check=True, stderr=subprocess.DEVNULL)
-        files.update({"release.txt": path.read_bytes(), "release.txt.sig": (self.t / "release.txt.sig").read_bytes()})
-        self.draft = next((r for r in self.github.releases if r["draft"] and r["name"] == f"silkrock copy {self.env['TAG']}"), None) or self.github.release(self.env["TAG"], draft=True)
-        self.draft["assets"] = []
-        for name, data in {**files, **{name.replace("_", "."): data for name, data in change.items()}}.items():
-            self.github.put(self.draft, name, data)
+        self.env.update(LIST=text, SIGNATURE=(self.t / "release.txt.sig").read_text())
+        self.files = {**files, "release.txt": text.encode(), **{name.replace("_", "."): data for name, data in change.items()}}
+        self.leave(self.files.items())
+
+    def leave(self, files, how=zipfile.ZIP_DEFLATED):
+        """The build's artifact, and no other."""
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", how) as archive:
+            for entry, data in files:
+                archive.writestr(entry, data)
+        self.github.left = []
+        self.github.leave(packed.getvalue())
 
     # ---- The workflow's
 
     def step(self, *args, **env):
         done = self.run_script("release.py", *args, **env)
-        self.assertNotIn(TOKEN, done.stdout)
+        # Nor where the app is built.
+        for secret in (TOKEN, BUILD_TOKEN, BUILD_REPO, "a-build", self.github.url, "/storage/"):
+            self.assertNotIn(secret, done.stdout)
         self.assertNotIn("Traceback", done.stdout)
         return done
 
-    def good(self, *args, **env):
-        done = self.step(*args, **env)
+    def good_one(self, done):
         self.assertEqual(done.returncode, 0, done.stdout)
-        return done
+
+    def good(self, *args, **env):
+        self.good_one(self.step(*args, **env))
 
     def refused(self, done, why):
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn("::error::Release refused: ", done.stdout)
         self.assertIn(why, done.stdout)
 
-    def take(self):
-        """The sign job up to the keys; False when it stops."""
-        for name in ("handed-over", "apps"):
-            subprocess.run(["rm", "-rf", str(self.t / name)])
-        self.said = self.step("take", self.t / "handed-over", GH_TOKEN=TOKEN)
-        if self.said.returncode == 0:
-            self.said = self.step("verify", self.t / "handed-over", self.t / "apps")
-        return self.said.returncode == 0
+    def ask(self):
+        return self.step("asked", GH_TOKEN=TOKEN)
+
+    def fetch(self, **env):
+        subprocess.run(["rm", "-rf", str(self.t / "handed-over"), str(self.t / "apps")])
+        return self.step("fetch", self.t / "handed-over", self.t / "apps", **{"GH_TOKEN": BUILD_TOKEN, "BUILD_REPO": BUILD_REPO, **env})
+
+    @property
+    def draft(self):
+        """The version's release, if there is one."""
+        return next((r for r in self.github.releases if r["name"] == f"silkrock copy {self.env['TAG']}"), None)
 
     def signed(self):
-        """The rest of the sign job, with what the signing script would have made."""
-        self.assertTrue(self.take(), self.said.stdout)
+        """The sign job, with what the signing script would have made."""
+        self.good_one(self.ask())
+        self.good_one(self.fetch(LIST=self.output()["list"], BUILD=self.output()["build"]))
         files = self.t / "files"
         subprocess.run(["rm", "-rf", str(files)])
         files.mkdir()
         for name in SEVEN[1:]:
             (files / name).write_bytes(b"signature of " + name.encode() if name.endswith(".sig") else name.encode().ljust(10_000_000, b"\0"))
         self.good("write", files, self.t / "handed-over/notes.md")
-        out = self.output()
-        self.env.update(DRAFT=out["draft"], SUMS=out["sums"])
+        self.env["SUMS"] = self.output()["sums"]
         self.good("put", files, GH_TOKEN=TOKEN)
+        self.env["DRAFT"] = self.output()["draft"]
 
     def publish(self):
         return self.step("publish", GH_TOKEN=TOKEN)
@@ -103,22 +118,24 @@ class Release(Box):
 
     def nothing_published(self, latest=None):
         self.assertEqual(self.github.latest, (latest or self.live)["id"])
-        self.assertTrue(self.draft["draft"])
+        self.assertTrue(self.draft is None or self.draft["draft"])
 
     # ---- A release
 
-    def test_a_release_from_the_event_to_what_installed_apps_find(self):
-        self.good("asked")
-        self.assertEqual({k: self.output()[k] for k in ("tag", "dry_run")}, {"tag": "v2.3.0", "dry_run": "false"})
+    def test_a_release_from_what_is_asked_for_to_what_installed_apps_find(self):
         self.hand_over()
-        # GitHub answers now and then with nothing or an error.
-        self.github.fails = [("GET", 502, {}), ("releases/latest", 200, {}), ("releases/assets/", 500, {}), ("POST /uploads", 502, {}), ("PATCH", 503, {}), ("DELETE", 500, {})]
+        self.env["LIST"] = self.env["LIST"].rstrip("\n")  # lost on its way here
+        # GitHub answers now and then with nothing or an error, also when it did what was asked.
+        self.github.fails = [("GET", 502, {}), ("releases/latest", 200, {}), ("/artifacts?", 200, {}), ("/zip", 500, {}), ("/storage/", 503, {}), ("releases/assets/", 500, {}), ("POST /uploads", 502, {}), ("PATCH", 503, {}), ("DELETE", 500, {})]
+        self.github.loses = [f"POST /repos/{REPOSITORY}/releases", "POST /uploads", "DELETE"]
         self.signed()
         self.assertEqual(sorted(p.name for p in (self.t / "apps").iterdir()), ["app-aarch64.tar", "app-x64.tar"])
+        self.assertEqual(self.output()["list"], self.files["release.txt"].decode())
         out = self.output()
         self.assertEqual([out["draft"], out["before"], out["publish"]], [str(self.draft["id"]), "v2.1.0", "true"])
         self.assertEqual([line.split("  ")[1] for line in out["sums"].splitlines()], SEVEN)
-        self.assertEqual(self.names(self.draft), sorted(FIVE + SEVEN))
+        self.assertEqual(self.names(self.draft), SEVEN)
+        self.assertEqual(sum(r["draft"] for r in self.github.releases), 2)  # with the one of another version
         self.good("take-signed", self.t / "taken", GH_TOKEN=TOKEN)
         self.assertEqual(sorted(p.name for p in (self.t / "taken").iterdir()), SEVEN)
 
@@ -131,7 +148,7 @@ class Release(Box):
         self.assertEqual(self.names(self.draft), SEVEN)
         self.assertEqual({k: self.draft[k] for k in ("tag_name", "name", "draft", "prerelease", "body")}, {"tag_name": "v2.3.0", "name": "silkrock copy v2.3.0", "draft": False, "prerelease": False, "body": NOTES.rstrip("\n")})
         self.assertEqual(self.github.tags["v2.3.0"], {"type": "commit", "sha": "main-2"})
-        self.assertEqual(self.github.fails, [])
+        self.assertEqual(self.github.fails + self.github.loses, [])
 
         # As Tauri 1.8.3's updater reads it: notes and pub_date.
         latest = json.loads(next(a["data"] for a in self.draft["assets"] if a["name"] == "latest.json"))
@@ -144,16 +161,14 @@ class Release(Box):
                 "darwin-x86_64": {"signature": "signature of silkrock.copy_x64.app.tar.gz.sig", "url": f"{page}/silkrock.copy_x64.app.tar.gz"},
             },
         })
-        # The token goes to GitHub, never on to where it sends us, nor with what installed apps ask.
+        # Each token goes to its repository at GitHub, never on to where GitHub sends us, nor with what installed apps ask.
         for _, path, token in self.github.asked:
-            self.assertEqual(token, None if path.startswith(("/storage/", f"/{REPOSITORY}/")) else f"Bearer {TOKEN}", path)
+            self.assertEqual(token, None if path.startswith(("/storage/", f"/{REPOSITORY}/")) else f"Bearer {BUILD_TOKEN if path.startswith(f'/repos/{BUILD_REPO}/') else TOKEN}", path)
         self.assertEqual(list(self.t.rglob("ran")), [])
 
         # The run broke off after that: started again, it finishes its own release. No other one of that version.
         self.assertEqual(self.publish().returncode, 0)
-        self.hand_over()
-        self.assertFalse(self.take())
-        self.refused(self.said, "v2.3.0 is not newer than v2.3.0, which was published already.")
+        self.refused(self.ask(), "v2.3.0 is not newer than v2.3.0, which was published already.")
 
     def test_a_dry_run_is_signed_but_never_published(self):
         self.env["DRY_RUN"] = "true"
@@ -161,69 +176,116 @@ class Release(Box):
         self.signed()
         self.assertEqual(self.output()["publish"], "false")
         self.nothing_published()
-        self.assertEqual(self.names(self.draft), sorted(FIVE + SEVEN))
-        # The next run of that version uses the draft again.
+        self.assertEqual(self.names(self.draft), SEVEN)
+        # The next run of that version uses the draft again, and nothing that lies in it.
+        draft = self.draft
+        self.github.put(draft, "app-x64.tar", b"evil")
         self.env["DRY_RUN"] = "false"
         self.hand_over()
         self.signed()
         self.assertEqual(self.output()["publish"], "true")
+        self.assertEqual(self.env["DRAFT"], str(draft["id"]))
+        self.assertEqual(self.names(draft), SEVEN)
 
-    def test_the_event_has_one_form(self):
+    def test_what_is_asked_for_has_one_form(self):
+        self.hand_over()
         for change in (
             {"TAG": "2.3.0"}, {"TAG": "v2.3"}, {"TAG": "v2.3.0-beta"}, {"TAG": "v2.03.0"}, {"TAG": "main"}, {"TAG": ""}, {"TAG": "v2.3.0\n::warning::x"}, {"TAG": "v2.3.0; touch ran"}, {"TAG": "v" + "9" * 5000 + ".0.0"},
             {"DRY_RUN": ""}, {"DRY_RUN": "Object"}, {"DRY_RUN": "false\n"}, {"DRY_RUN": "1"}, {"DRY_RUN": '"false"'}, {"DRY_RUN": "null"},
             {"REQUEST": ""}, {"REQUEST": "0123456789ABCDEF" * 2}, {"REQUEST": "0" * 33}, {"REQUEST": "0" * 32 + "\n"},
+            {"BUILD": ""}, {"BUILD": "12a"}, {"BUILD": "-1"}, {"BUILD": "1" * 21}, {"BUILD": "1\n"}, {"BUILD": "1/artifacts?x="}, {"BUILD": "\u0661"},
         ):
             with self.subTest(change):
-                done = self.step("asked", **change)
+                done = self.step("asked", GH_TOKEN=TOKEN, **change)
                 self.refused(done, "")
                 self.assertEqual(done.stdout.count("\n"), 1)
-        self.assertEqual(self.output(), {})
+        self.assertEqual([self.output(), self.github.asked], [{}, []])
 
-    # ---- Somebody who can write a draft and send the event, but has neither the build's key nor main
+    # ---- Somebody who may start this and write a draft, but has neither the build's key nor main
 
-    def test_nothing_is_signed_without_the_builds_signature_under_exactly_these_files(self):
+    def test_nothing_is_fetched_without_the_builds_signature_under_this_list(self):
         other = self.new_key("other")
-        good = lambda text: text
-        for why, change in (
-            ("the build did not sign this release.txt.", {"key": other}),
-            ("the build did not sign this release.txt.", {"purpose": "file"}),
-            ("the build did not sign this release.txt.", {"release_txt": b"silkrock copy v2.3.0\n"}),
-            ("the build did not sign this release.txt.", {"release.txt_sig": b"x"}),
-            ("app-x64.tar is not the file the build signed.", {"app-x64_tar": b"evil"}),
-            ("app-aarch64.tar is not the file the build signed.", {"app-aarch64_tar": b"evil"}),
-            ("notes.md is not the file the build signed.", {"notes_md": b"evil"}),
-            ("the build signed these files for v2.2.0, not for v2.3.0.", {"tag": "v2.2.0"}),
-            ("the build signed these files for a dry run, but a release was asked for.", {"dry": True}),
+        for why, change, env in (
+            ("the build did not sign this list.", {"key": other}, {}),
+            ("the build did not sign this list.", {"purpose": "file"}, {}),
+            ("the build did not sign this list.", {}, {"LIST": "silkrock copy v2.3.0\n"}),
+            ("the build did not sign this list.", {}, {"LIST": ""}),
+            ("the build did not sign this list.", {}, {"SIGNATURE": "x"}),
+            ("the build did not sign this list.", {}, {"SIGNATURE": ""}),
+            # Only a missing last line end is mended.
+            ("the build did not sign this list.", {"listed": lambda text: text.rstrip("\n")}, {}),
+            ("the build signed this list for v2.2.0, not for v2.3.0.", {"tag": "v2.2.0"}, {}),
+            ("the build signed this list for a dry run, but a release was asked for.", {"dry": True}, {}),
+            ("the build signed this list for a release, but a dry run was asked for.", {}, {"DRY_RUN": "true"}),
             # Signed by the build, but not in the one form.
-            ("release.txt does not have its one form.", {"listed": lambda text: text + "more\n"}),
-            ("release.txt does not have its one form.", {"listed": lambda text: text.replace("\n", "\r\n")}),
-            ("release.txt does not have its one form.", {"listed": lambda text: text.rstrip("\n")}),
-            ("release.txt does not have its one form.", {"listed": lambda text: "\n".join([text.split("\n")[0], *reversed(text.split("\n")[1:4])]) + "\n"}),
-            ("release.txt.sig is bigger than it can be.", {"release.txt_sig": b"x" * 5000}),
+            ("the list does not have its one form.", {"listed": lambda text: text + "more\n"}, {}),
+            ("the list does not have its one form.", {"listed": lambda text: text + "\n"}, {}),
+            ("the list does not have its one form.", {"listed": lambda text: text.replace("\n", "\r\n")}, {}),
+            ("the list does not have its one form.", {"listed": lambda text: "\n".join([text.split("\n")[0], *reversed(text.split("\n")[1:4])]) + "\n"}, {}),
         ):
-            with self.subTest(why, change=list(change)):
-                self.hand_over(**{"listed": good, **change})
-                self.assertFalse(self.take())
-                self.refused(self.said, why)
-                self.assertFalse((self.t / "apps").exists())
-        self.nothing_published()
+            with self.subTest(why, change=list(change), env=env):
+                self.hand_over(**change)
+                self.refused(self.step("asked", GH_TOKEN=TOKEN, **env), why)
+        self.assertEqual([self.output(), self.github.asked], [{}, []])
 
-    def test_a_list_signed_for_a_release_is_no_dry_run(self):
+    def test_only_the_files_the_build_signed_reach_the_step_with_the_keys(self):
         self.hand_over()
-        self.env["DRY_RUN"] = "true"
-        self.assertFalse(self.take())
-        self.refused(self.said, "the build signed these files for a release, but a dry run was asked for.")
+        link = zipfile.ZipInfo("app-x64.tar")
+        link.external_attr = 0o120777 << 16
+        with_x64 = lambda name, data=b"intel": [(name if n == "app-x64.tar" else n, data if n == "app-x64.tar" else d) for n, d in self.files.items()]
+        whole = "the build did not leave exactly the files app-aarch64.tar, app-x64.tar, notes.md, release.txt."
+        for why, files in (
+            ("app-x64.tar is not the file the build signed.", with_x64("app-x64.tar", b"evil")),
+            ("notes.md is not the file the build signed.", {**self.files, "notes.md": b"evil"}.items()),
+            ("the build's release.txt is not the list that was asked for.", {**self.files, "release.txt": b"evil"}.items()),
+            ("release.txt is bigger than it can be.", {**self.files, "release.txt": b"\0" * 10_000_000}.items()),
+            (whole, list(self.files.items())[1:]),
+            (whole, [*self.files.items(), ("more", b"")]),
+            (whole, [*self.files.items(), ("more/", b"")]),
+            (whole, with_x64("../app-x64.tar")), (whole, with_x64("/app-x64.tar")), (whole, with_x64("apps/app-x64.tar")),
+            (whole, with_x64(link)),
+        ):
+            with self.subTest(why, files=[str(name) for name, _ in files]):
+                self.leave(files)
+                self.refused(self.fetch(), why)
+        self.leave(self.files.items(), zipfile.ZIP_BZIP2)
+        self.refused(self.fetch(), whole)
+        packed = self.github.left[0]["data"]
+        for why, *left in (
+            ("the build's run holds 0 artifacts with the name apps, not one.",),
+            ("the build's run holds 0 artifacts with the name apps, not one.", (packed, {"expired": True}), (packed, {"name": "more"}), (packed, {"run": "1234567891"})),
+            ("the build's run holds 2 artifacts with the name apps, not one.", (packed, {}), (packed, {})),
+            ("GitHub does not give apps.zip", (packed, {"size_in_bytes": 5})),
+            ("the build's files cannot be read (BadZipFile).", (b"evil", {})),
+        ):
+            with self.subTest(why, left=[change for _, change in left]):
+                self.github.left = []
+                for data, change in left:
+                    self.github.leave(data, **change)
+                self.refused(self.fetch(), why)
+        # No more is taken than an app can weigh.
+        script = self.root / "scripts/release.py"
+        text = script.read_text()
+        self.assertIn("\nPACKED = 400 * MB\n", text)
+        script.write_text(text.replace("PACKED = 400 * MB", "PACKED = 100"))
+        self.leave(self.files.items())
+        self.refused(self.fetch(), "apps.zip is bigger than it can be.")
+
+    def test_says_nothing_of_the_build_when_its_files_cannot_be_reached(self):
+        self.hand_over()
+        for env in ({"GH_TOKEN": "a-token-that-ran-out"}, {"GH_TOKEN": BUILD_TOKEN + "\n"}, {"GH_TOKEN": ""}, {"BUILD_REPO": ""}, {"BUILD_REPO": BUILD_REPO + "\n"}, {"BUILD_REPO": BUILD_REPO + "\u00fc"}, {"BUILD_REPO": "somebody/a build"}):
+            with self.subTest(env):
+                self.refused(self.fetch(**env), "GitHub does not show the build's files to BUILD_READ_TOKEN")
+        self.github.fails = [("/storage/", 403, {})] * 5
+        self.refused(self.fetch(), "GitHub does not give apps.zip (error 403). Later, start again.")
 
     def test_an_old_signed_list_is_not_used_again(self):
         self.env["TAG"] = "v2.0.3"
         self.hand_over("v2.0.3")
-        self.assertFalse(self.take())
-        self.refused(self.said, "v2.0.3 is not newer than v2.1.0, which was published already.")
+        self.refused(self.ask(), "v2.0.3 is not newer than v2.1.0, which was published already.")
         # Nor when somebody makes an older release the latest one.
         self.github.latest = next(r["id"] for r in self.github.releases if r["tag_name"] == "v1.9.3")
-        self.assertFalse(self.take())
-        self.refused(self.said, "v2.0.3 is not newer than v2.1.0, which was published already.")
+        self.refused(self.ask(), "v2.0.3 is not newer than v2.1.0, which was published already.")
 
     def test_without_the_signers_key_nothing_is_signed(self):
         self.hand_over()
@@ -231,20 +293,17 @@ class Release(Box):
         for text in ((REPO / "release-signer.pub").read_text() if "ssh-ed25519 <key>" in (REPO / "release-signer.pub").read_text() else "# none\n", "", good.strip(), good + self.line(self.new_key("second")), good.replace(' namespaces="silkrock-copy-release"', ""), good.strip() + " somebody@a-computer\n"):
             with self.subTest(text):
                 (self.root / "release-signer.pub").write_text(text)
-                self.assertFalse(self.take())
-                self.refused(self.said, "release-signer.pub does not hold the one line with the key of the build's signer.")
+                self.refused(self.ask(), "release-signer.pub does not hold the one line with the key of the build's signer.")
 
-    def test_stops_when_there_is_no_draft_or_two_or_a_file_is_missing(self):
-        done = self.step("take", self.t / "handed-over", GH_TOKEN=TOKEN)
-        self.refused(done, "there are 0 drafts of v2.3.0, not one.")
+    def test_two_drafts_of_a_version_are_refused(self):
         self.hand_over()
-        self.draft["assets"] = [a for a in self.draft["assets"] if a["name"] != "release.txt.sig"]
-        self.assertFalse(self.take())
-        self.refused(self.said, "the draft holds no release.txt.sig.")
+        self.signed()
         # (By its name or by its tag: GitHub gives a draft either.)
         self.github.release("v2.3.0", draft=True, name="mine")
-        self.assertFalse(self.take())
-        self.refused(self.said, "there are 2 drafts of v2.3.0, not one.")
+        self.refused(self.ask(), "there are 2 drafts of v2.3.0, and nobody could say which one counts.")
+        # Also when the second one came while the apps were signed.
+        self.refused(self.step("put", self.t / "files", GH_TOKEN=TOKEN), "there are 2 drafts of v2.3.0, and nobody could say which one counts.")
+        self.nothing_published()
 
     def test_only_the_signed_files_are_checked_and_published(self):
         self.hand_over()
@@ -257,9 +316,9 @@ class Release(Box):
         self.nothing_published()
         self.github.put(self.draft, app, mine["data"])
         self.github.put(self.draft, "more.dmg", b"evil")
-        self.refused(self.publish(), "holds others (1) that nobody handed over.")
+        self.refused(self.publish(), "the draft does not hold exactly the seven signed files.")
         self.draft["assets"] = [a for a in self.draft["assets"] if a["name"] not in ("more.dmg", app)]
-        self.refused(self.publish(), "the draft does not hold the seven signed files")
+        self.refused(self.publish(), "the draft does not hold exactly the seven signed files.")
         self.github.put(self.draft, app, mine["data"])
         # Sums that are not the seven files', as another job could not name them.
         lines = self.env["SUMS"].splitlines()
@@ -289,7 +348,6 @@ class Release(Box):
         self.nothing_published()
         # The next try uses the draft again.
         self.github.hides = 0
-        self.hand_over()
         self.signed()
         self.assertEqual(self.publish().returncode, 0)
 
@@ -304,7 +362,6 @@ class Release(Box):
         # And a release goes live there as elsewhere.
         self.github.releases.remove(self.draft)
         self.github.hides = 0
-        self.hand_over()
         self.signed()
         self.assertEqual(self.publish().returncode, 0)
 
@@ -314,18 +371,6 @@ class Release(Box):
         newer = self.github.release("v2.4.0", latest=True)
         self.refused(self.publish(), "v2.3.0 is not newer than v2.4.0")
         self.nothing_published(newer)
-        # Also in the last moment.
-        self.github.releases.remove(newer)
-        self.github.latest = self.live["id"]
-
-        def release(method, path):
-            if method == "DELETE" and not any(r["tag_name"] == "v2.4.0" for r in self.github.releases):
-                self.github.release("v2.4.0", latest=True)
-
-        self.github.after = release
-        self.refused(self.publish(), "v2.3.0 is not newer than v2.4.0")
-        self.assertTrue(self.draft["draft"])
-
     def test_the_versions_tag_must_be_on_main(self):
         self.hand_over()
         self.signed()
@@ -339,8 +384,7 @@ class Release(Box):
     def test_gives_up_when_github_does_not_answer(self):
         self.hand_over()
         self.github.fails = [("releases/latest", 500, {})] * 5
-        self.assertFalse(self.take())
-        self.refused(self.said, "GitHub does not answer GET releases/latest (error 500). Later, start again.")
+        self.refused(self.ask(), "GitHub does not answer GET releases/latest (error 500). Later, start again.")
 
 
 if __name__ == "__main__":
