@@ -468,8 +468,9 @@ def publish():
         try:
             github("PATCH", f"releases/{draft}", {"draft": True})
         except Refused:
-            # So it is where the repository's releases are immutable, which keeps a published file from being changed.
-            raise Refused(f"{why} The latest release is {before} again, but {tag} stays published. Delete it by hand, and raise the version.") from None
+            # So it is where the repository's releases are immutable, which keeps a published file from being changed. (Published
+            # it is out of harm's way: its number is taken, so no other start publishes it.)
+            raise Refused(f"{why} The latest release is {before} again, but {tag} stays published. Leave it there, and raise the version.") from None
         raise Refused(f"{why} The latest release is {before} again, and {tag} a draft.") from None
     print(f"Installed apps find {tag}.")
 

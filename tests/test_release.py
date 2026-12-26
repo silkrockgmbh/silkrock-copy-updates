@@ -368,7 +368,7 @@ class Release(Box):
         # As where the repository's releases are immutable.
         self.github.immutable = True
         self.github.hides = 10_000
-        self.refused(self.publish(), "installed apps did not find v2.3.0 within two minutes. The latest release is v2.1.0 again, but v2.3.0 stays published. Delete it by hand, and raise the version.")
+        self.refused(self.publish(), "installed apps did not find v2.3.0 within two minutes. The latest release is v2.1.0 again, but v2.3.0 stays published. Leave it there, and raise the version.")
         self.assertEqual(self.github.latest, self.live["id"])
         # And a release goes live there as elsewhere.
         self.github.releases.remove(self.draft)
