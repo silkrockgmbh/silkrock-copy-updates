@@ -410,9 +410,13 @@ def publish():
         # Installed apps read the latest release: the one before is it again, and this one a draft, which the next try uses.
         try:
             github("PATCH", f"releases/{back}", {"make_latest": "true"})
-            github("PATCH", f"releases/{draft}", {"draft": True})
         except Refused as stuck:
             raise Refused(f"{why} And it could not be taken back: {stuck} Make {before} the latest release by hand, now.") from None
+        try:
+            github("PATCH", f"releases/{draft}", {"draft": True})
+        except Refused:
+            # So it is where the repository's releases are immutable, which keeps a published file from being changed.
+            raise Refused(f"{why} The latest release is {before} again, but {tag} stays published. Delete it by hand, and raise the version.") from None
         raise Refused(f"{why} The latest release is {before} again, and {tag} a draft.") from None
     print(f"Installed apps find {tag}.")
 

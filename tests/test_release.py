@@ -293,6 +293,21 @@ class Release(Box):
         self.signed()
         self.assertEqual(self.publish().returncode, 0)
 
+    def test_says_what_is_really_so_when_a_published_release_cannot_be_a_draft_again(self):
+        self.hand_over()
+        self.signed()
+        # As where the repository's releases are immutable.
+        self.github.immutable = True
+        self.github.hides = 10_000
+        self.refused(self.publish(), "installed apps did not find v2.3.0 within two minutes. The latest release is v2.1.0 again, but v2.3.0 stays published. Delete it by hand, and raise the version.")
+        self.assertEqual(self.github.latest, self.live["id"])
+        # And a release goes live there as elsewhere.
+        self.github.releases.remove(self.draft)
+        self.github.hides = 0
+        self.hand_over()
+        self.signed()
+        self.assertEqual(self.publish().returncode, 0)
+
     def test_publishes_nothing_older_than_what_went_live_meanwhile(self):
         self.hand_over()
         self.signed()

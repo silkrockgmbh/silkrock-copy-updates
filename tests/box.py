@@ -173,6 +173,8 @@ class GitHub:
         self.ids = 100
         # So often installed apps do not find the latest version yet.
         self.hides = 0
+        # GitHub's immutable releases: a published one keeps its files, and is no draft again.
+        self.immutable = False
         github = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -281,6 +283,8 @@ class GitHub:
                 return 404, {}, None
             if what[2:] == ["assets"]:
                 return 200, [self.asset(a) for a in release["assets"]], None
+            if self.immutable and method == "PATCH" and not release["draft"] and json.loads(body).get("draft"):
+                return 422, {}, None
             if method == "PATCH":
                 change = json.loads(body)
                 if change.pop("make_latest", None) == "true":
