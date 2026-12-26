@@ -79,6 +79,31 @@ jobs:
             sums: ${{ steps.signed.outputs.sums }}
             draft: ${{ steps.put.outputs.draft }}
         steps:
+            # The first step of every job, before a key or a token is in any of them. Who may start this may also start an old
+            # run again, with its old workflow and scripts: only main's newest commit goes on. And a debug log would say more
+            # than everybody may read.
+            - &first
+              name: Refuse an old commit, and a log that says too much
+              timeout-minutes: 5
+              env:
+                  DEBUG_LOG: ${{ runner.debug != '' || secrets.ACTIONS_STEP_DEBUG != '' || secrets.ACTIONS_RUNNER_DEBUG != '' || vars.ACTIONS_STEP_DEBUG != '' || vars.ACTIONS_RUNNER_DEBUG != '' }}
+              run: |
+                  if [ "$DEBUG_LOG" != false ] || [ -n "$RUNNER_DEBUG$ACTIONS_STEP_DEBUG$ACTIONS_RUNNER_DEBUG" ]; then
+                    echo "::error::Release refused: debug logging is on, and everybody can read this log. Start it without."
+                    exit 1
+                  fi
+                  # (Without a token: anybody may ask.)
+                  for wait in 2 5 10 20 0; do
+                    main="$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main | cut -f 1)" || main=""
+                    [ -z "$main" ] || break
+                    echo "GitHub did not say which commit main is."
+                    sleep "$wait"
+                  done
+                  if [ "$main" != "$GITHUB_SHA" ]; then
+                    echo "::error::Release refused: this run is of commit $GITHUB_SHA, but main is ${main:-not known}. Start a new one."
+                    exit 1
+                  fi
+
             - name: Check out
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
@@ -152,6 +177,8 @@ jobs:
             # As above: to see the draft.
             contents: write
         steps:
+            - *first
+
             - name: Check out
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
@@ -181,6 +208,8 @@ jobs:
         permissions:
             contents: write
         steps:
+            - *first
+
             - name: Check out
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:

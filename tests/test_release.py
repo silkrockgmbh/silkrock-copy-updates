@@ -194,6 +194,8 @@ class Release(Box):
             {"DRY_RUN": ""}, {"DRY_RUN": "Object"}, {"DRY_RUN": "false\n"}, {"DRY_RUN": "1"}, {"DRY_RUN": '"false"'}, {"DRY_RUN": "null"},
             {"REQUEST": ""}, {"REQUEST": "0123456789ABCDEF" * 2}, {"REQUEST": "0" * 33}, {"REQUEST": "0" * 32 + "\n"},
             {"BUILD": ""}, {"BUILD": "12a"}, {"BUILD": "-1"}, {"BUILD": "1" * 21}, {"BUILD": "1\n"}, {"BUILD": "1/artifacts?x="}, {"BUILD": "\u0661"},
+            {"LIST": ""}, {"LIST": "silkrock copy v2.3.0\n"}, {"LIST": self.env["LIST"] + "more\n"}, {"LIST": self.env["LIST"] + "\n"}, {"LIST": self.env["LIST"].replace("\n", "\r\n")}, {"LIST": self.env["LIST"].replace("v2.3.0", "v2." + "3" * 60_000)}, {"LIST": "$(touch ran)\udcff"},
+            {"SIGNATURE": ""}, {"SIGNATURE": "x"}, {"SIGNATURE": self.env["SIGNATURE"] + "\n"}, {"SIGNATURE": "x" + self.env["SIGNATURE"]}, {"SIGNATURE": self.env["SIGNATURE"].replace("\n-----END", "\n" + ("A" * 70 + "\n") * 1000 + "-----END")}, {"SIGNATURE": self.env["SIGNATURE"].replace("\n", "\r\n")},
         ):
             with self.subTest(change):
                 done = self.step("asked", GH_TOKEN=TOKEN, **change)
@@ -205,13 +207,12 @@ class Release(Box):
 
     def test_nothing_is_fetched_without_the_builds_signature_under_this_list(self):
         other = self.new_key("other")
+        self.hand_over()
         for why, change, env in (
             ("the build did not sign this list.", {"key": other}, {}),
             ("the build did not sign this list.", {"purpose": "file"}, {}),
-            ("the build did not sign this list.", {}, {"LIST": "silkrock copy v2.3.0\n"}),
-            ("the build did not sign this list.", {}, {"LIST": ""}),
-            ("the build did not sign this list.", {}, {"SIGNATURE": "x"}),
-            ("the build did not sign this list.", {}, {"SIGNATURE": ""}),
+            ("the build did not sign this list.", {}, {"LIST": self.env["LIST"].replace("v2.3.0", "v2.3.1")}),
+            ("the build did not sign this list.", {}, {"SIGNATURE": self.env["SIGNATURE"].replace("U1NIU0lH", "U1NIU0lI")}),
             # Only a missing last line end is mended.
             ("the build did not sign this list.", {"listed": lambda text: text.rstrip("\n")}, {}),
             ("the build signed this list for v2.2.0, not for v2.3.0.", {"tag": "v2.2.0"}, {}),
@@ -239,6 +240,7 @@ class Release(Box):
             ("notes.md is not the file the build signed.", {**self.files, "notes.md": b"evil"}.items()),
             ("the build's release.txt is not the list that was asked for.", {**self.files, "release.txt": b"evil"}.items()),
             ("release.txt is bigger than it can be.", {**self.files, "release.txt": b"\0" * 10_000_000}.items()),
+            (whole, [*self.files.items(), ("app-x64.tar", b"evil")]),
             (whole, list(self.files.items())[1:]),
             (whole, [*self.files.items(), ("more", b"")]),
             (whole, [*self.files.items(), ("more/", b"")]),
@@ -256,6 +258,7 @@ class Release(Box):
             ("the build's run holds 0 artifacts with the name apps, not one.", (packed, {"expired": True}), (packed, {"name": "more"}), (packed, {"run": "1234567891"})),
             ("the build's run holds 2 artifacts with the name apps, not one.", (packed, {}), (packed, {})),
             ("GitHub does not give apps.zip", (packed, {"size_in_bytes": 5})),
+            ("the build's artifact is bigger than it can be.", (packed, {"size_in_bytes": (400 << 20) + 1})),
             ("the build's files cannot be read (BadZipFile).", (b"evil", {})),
         ):
             with self.subTest(why, left=[change for _, change in left]):
@@ -263,12 +266,17 @@ class Release(Box):
                 for data, change in left:
                     self.github.leave(data, **change)
                 self.refused(self.fetch(), why)
+        # One that says less than what comes out: counted while it is unpacked.
+        self.leave({**self.files, "release.txt": b"\0" * 10_000_000}.items())
+        self.github.left[0]["data"] = self.github.left[0]["data"].replace((10_000_000).to_bytes(4, "little"), (10).to_bytes(4, "little"))
+        self.refused(self.fetch(), "the build's files cannot be read (BadZipFile).")
         # No more is taken than an app can weigh.
         script = self.root / "scripts/release.py"
         text = script.read_text()
         self.assertIn("\nPACKED = 400 * MB\n", text)
         script.write_text(text.replace("PACKED = 400 * MB", "PACKED = 100"))
         self.leave(self.files.items())
+        self.github.left[0]["size_in_bytes"] = 90
         self.refused(self.fetch(), "apps.zip is bigger than it can be.")
 
     def test_says_nothing_of_the_build_when_its_files_cannot_be_reached(self):
@@ -371,6 +379,7 @@ class Release(Box):
         newer = self.github.release("v2.4.0", latest=True)
         self.refused(self.publish(), "v2.3.0 is not newer than v2.4.0")
         self.nothing_published(newer)
+
     def test_the_versions_tag_must_be_on_main(self):
         self.hand_over()
         self.signed()

@@ -54,9 +54,11 @@ VERSION = re.compile(r"v(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{
 LISTED = {"app-aarch64.tar": 250 * MB, "app-x64.tar": 250 * MB, "notes.md": 100_000}
 BUILT = {**LISTED, "release.txt": 1000}
 PACKED = 400 * MB
+# (Their form is also the most the list and its signature may weigh.)
 LIST = re.compile(
-    rf"{re.escape(APP['name'])} (?P<tag>v[0-9.]+)(?P<dry> dry run)?\n{''.join(f'([0-9a-f]{{64}})  {re.escape(name)}{chr(10)}' for name in LISTED)}"
+    rf"{re.escape(APP['name'])} (?P<tag>v[0-9.]{{5,17}})(?P<dry> dry run)?\n{''.join(f'([0-9a-f]{{64}})  {re.escape(name)}{chr(10)}' for name in LISTED)}"
 )
+SIGNATURE = re.compile("-----BEGIN SSH SIGNATURE-----\n([A-Za-z0-9+/=]{1,70}\n){1,10}-----END SSH SIGNATURE-----\n?")
 # The build's signer: who (as ssh-keygen names it), for what, and the only form release-signer.pub may have.
 SIGNER, PURPOSE = "silkrock-copy-build", "silkrock-copy-release"
 SIGNER_LINE = re.compile(rf'{SIGNER} namespaces="{PURPOSE}" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{{43}}\n')
@@ -277,24 +279,25 @@ def asked():
         raise Refused("the request is no number of 32 small hex digits.")
     if not re.fullmatch("[0-9]{1,20}", build):
         raise Refused("the build is no number of a run.")
-    signer = ROOT / "release-signer.pub"
-    if not SIGNER_LINE.fullmatch(signer.read_text(encoding="utf-8")):
-        raise Refused("release-signer.pub does not hold the one line with the key of the build's signer. Without it nothing can be signed or published.")
     # (On its way here the list may lose its last line end, and nothing else.)
     listed += "" if listed.endswith("\n") else "\n"
-    with tempfile.TemporaryDirectory() as temp:
-        proof = Path(temp) / "release.txt.sig"
-        proof.write_bytes(os.fsencode(signature))
-        # The signature first: until then nothing in the list is looked at.
-        verified = subprocess.run(
-            ["/usr/bin/ssh-keygen", "-Y", "verify", "-f", str(signer), "-I", SIGNER, "-n", PURPOSE, "-s", str(proof)],
-            input=os.fsencode(listed), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-    if verified.returncode != 0:
-        raise Refused("the build did not sign this list.")
     said = LIST.fullmatch(listed)
     if not said:
         raise Refused("the list does not have its one form.")
+    if not SIGNATURE.fullmatch(signature):
+        raise Refused("the list's signature does not have its one form.")
+    signer = ROOT / "release-signer.pub"
+    if not SIGNER_LINE.fullmatch(signer.read_text(encoding="utf-8")):
+        raise Refused("release-signer.pub does not hold the one line with the key of the build's signer. Without it nothing can be signed or published.")
+    with tempfile.TemporaryDirectory() as temp:
+        proof = Path(temp) / "release.txt.sig"
+        proof.write_text(signature)
+        verified = subprocess.run(
+            ["/usr/bin/ssh-keygen", "-Y", "verify", "-f", str(signer), "-I", SIGNER, "-n", PURPOSE, "-s", str(proof)],
+            input=listed.encode(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    if verified.returncode != 0:
+        raise Refused("the build did not sign this list.")
     if said["tag"] != tag:
         raise Refused(f"the build signed this list for {said['tag']}, not for {tag}.")
     asked_for, signed_for = ("dry run" if dry else "release" for dry in (dry_run == "true", said["dry"]))
@@ -322,6 +325,8 @@ def fetch(folder, apps):
         left = [a for a in left if a["name"] == "apps" and not a["expired"]]
         if len(left) != 1:
             raise Refused(f"the build's run holds {len(left)} artifacts with the name apps, not one. (After some days GitHub removes them.)")
+        if left[0]["size_in_bytes"] > PACKED:
+            raise Refused("the build's artifact is bigger than it can be.")
         folder.mkdir()
         apps.mkdir()
         with tempfile.TemporaryDirectory() as temp:
@@ -331,6 +336,8 @@ def fetch(folder, apps):
                 if sorted(e.filename for e in archive.infolist()) != sorted(BUILT) or not all(map(plain, archive.infolist())):
                     raise Refused(f"the build did not leave exactly the files {', '.join(BUILT)}.")
                 for name, most in BUILT.items():
+                    if archive.getinfo(name).file_size > most:
+                        raise Refused(f"{name} is bigger than it can be.")
                     with archive.open(name) as file:
                         pour(file, files[name], most)
     except Refused:
