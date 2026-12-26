@@ -19,20 +19,35 @@ class Minisign(Box):
         self.assertEqual(done.returncode, 0, done.stdout)
         return json.loads(done.stdout)
 
-    def test_accepts_what_tauri_signed_and_writes_the_same(self):
+    def test_accepts_what_tauri_signed_and_writes_the_same_with_version_and_processor(self):
         file = self.t / FILE
         file.write_text(TEXT)
         said = self.ask(
             """key = m.secret_key(args[0] + "%\\n")
-ours, other = m.sign(key, args[2]), m.digest("/dev/null")
+ours, other = m.sign(key, args[2], "2.3.0", "x64"), m.digest("/dev/null")
 print(json.dumps([(key[0], m.ed25519_sign(key[1], b"")[0]) == m.public_key(args[1]), ours] + [m.verify(args[1], s, d) for s in (args[3], ours) for d in (m.digest(args[2]), other)]))""",
             TEST_KEY, TEST_PUBLIC_KEY, file, TAURIS,
         )
         self.assertEqual([said[0], *said[2:]], [True, True, False, True, False])
         ours, theirs = (base64.b64decode(sig).decode().split("\n") for sig in (said[1], TAURIS))
-        self.assertEqual([len(line) for line in ours], [len(line) for line in theirs])
+        more = "\tversion:2.3.0\tarch:x64"
+        self.assertEqual([len(line) for line in ours], [len(line) + (len(more) if i == 2 else 0) for i, line in enumerate(theirs)])
         self.assertEqual(ours[0], theirs[0])
-        self.assertRegex(ours[2], r"^trusted comment: timestamp:\d+\tfile:silkrock copy\.app\.tar\.gz$")
+        self.assertRegex(ours[2], rf"^trusted comment: timestamp:\d+\tfile:silkrock copy\.app\.tar\.gz{more}$")
+
+    def test_nobody_changes_what_the_comment_says(self):
+        file = self.t / FILE
+        file.write_text(TEXT)
+        sign = lambda *args: self.run_script("minisign.py", "sign", *args, python=python_with_scrypt(), TAURI_PRIVATE_KEY=TEST_KEY)
+        for wrong in ((file,), ("2.3.0", file), ("2.3", "x64", file), ("2.3.0\tarch:aarch64", "x64", file), ("2.3.0", "intel", file), ("2.3.0", "x64", file, file)):
+            self.assertEqual(sign(*wrong).returncode, 2, wrong)
+        self.assertEqual(list(self.t.glob("*.sig")), [])
+        self.assertEqual(sign("2.3.0", "x64", file).returncode, 0)
+        ours = (self.t / f"{FILE}.sig").read_text()
+        text = base64.b64decode(ours).decode()
+        changed = [base64.b64encode(text.replace(old, new).encode()).decode() for old, new in (("2.3.0", "9.3.0"), ("x64", "aarch64"), ("\tversion:2.3.0\tarch:x64", ""))]
+        said = self.ask("print(json.dumps([[m.verify(args[0], s, m.digest(args[1])), m.says(s).get('version'), m.says(s).get('arch')] for s in args[2:]]))", TEST_PUBLIC_KEY, file, ours, TAURIS, *changed)
+        self.assertEqual(said, [[True, "2.3.0", "x64"], [True, None, None], [False, "9.3.0", "x64"], [False, "2.3.0", "aarch64"], [False, None, None]])
 
     def test_signs_as_rfc_8032_does(self):
         said = self.ask('print(json.dumps([x.hex() for x in m.ed25519_sign(bytes.fromhex(args[0]), b"\\x72")]))', "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")

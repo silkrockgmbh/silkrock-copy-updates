@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """The updater's signatures (minisign), made and checked as Tauri 1 does it.
 
-    TAURI_PRIVATE_KEY=... scripts/minisign.py check-key       the key fits the app's public key
-    TAURI_PRIVATE_KEY=... scripts/minisign.py sign <file>...  writes <file>.sig
+    TAURI_PRIVATE_KEY=... scripts/minisign.py check-key                             the key fits the app's public key
+    TAURI_PRIVATE_KEY=... scripts/minisign.py sign <version> <aarch64|x64> <file>   writes <file>.sig
 
 The release's sign job (scripts/sign-release.sh) signs the update with it and
 scripts/check-update-files.py reads the signature with it. In plain Python,
 so that no program from outside ever runs next to the updater key; it is made
 for one signature in a job of its own, not for a computer others can time.
+
+The signature's comment is signed as well, and names the file's version and
+processor. Installed apps see to it that the comment is unchanged, and take it
+whatever it says (Tauri 1.8.3 with minisign-verify 0.2.4).
 
 TAURI_PRIVATE_KEY is the key as `tauri signer generate` writes it: base64, with
 an empty password. The public key is the one installed apps have: key in app.json.
@@ -16,11 +20,12 @@ an empty password. The public key is the one installed apps have: key in app.jso
 import base64
 import hashlib
 import os
+import re
 import sys
 import time
 from pathlib import Path
 
-from app import APP
+from app import APP, PLATFORMS
 
 # ---- Ed25519 (RFC 8032): macOS brings no tool for it.
 P = 2**255 - 19
@@ -126,6 +131,12 @@ def verify(pubkey, signature, file_digest=None):
     return ed25519(key, sig[10:] + trusted, whole) and (file_digest is None or ed25519(key, file_digest, sig[10:]))
 
 
+def says(signature):
+    """What the signed comment of a .sig file says, by name (version, arch, ...). It counts once `verify` accepts the signature."""
+    trusted = base64.b64decode(signature).decode().splitlines()[2].split("trusted comment: ", 1)[1]
+    return {name: value for name, _, value in (part.partition(":") for part in trusted.split("\t"))}
+
+
 def _scrypt_cost(ops, memory):
     """libsodium's choice of scrypt's N and p (r is 8) for the limits a key file names."""
     ops = max(ops, 32768)
@@ -154,19 +165,20 @@ def secret_key(text, password=b""):
     return clear[:8], clear[8:40]
 
 
-def sign(key, path):
-    """The text of <path>.sig, as Tauri's CLI writes it."""
+def sign(key, path, version, arch):
+    """The text of <path>.sig, as Tauri's CLI writes it, with the version and the processor in its signed comment."""
     number, seed = key
     sig = ed25519_sign(seed, digest(path))[1]
-    trusted = f"timestamp:{int(time.time())}\tfile:{Path(path).name}"
+    trusted = f"timestamp:{int(time.time())}\tfile:{Path(path).name}\tversion:{version}\tarch:{arch}"
     whole = ed25519_sign(seed, sig + trusted.encode())[1]
     b64 = lambda raw: base64.b64encode(raw).decode()
     return b64(f"untrusted comment: signature from tauri secret key\n{b64(b'ED' + number + sig)}\ntrusted comment: {trusted}\n{b64(whole)}\n".encode())
 
 
 def main(args):
-    if args[:1] not in (["check-key"], ["sign"]) or (args[0] == "sign") != (len(args) > 1):
-        print("Usage: scripts/minisign.py check-key | sign <file>...", file=sys.stderr)
+    signs = len(args) == 4 and args[0] == "sign" and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args[1]) and args[2] in PLATFORMS.values()
+    if args != ["check-key"] and not signs:
+        print("Usage: scripts/minisign.py check-key | sign <version> <aarch64|x64> <file>", file=sys.stderr)
         return 2
     pubkey = APP["key"]
     try:
@@ -177,13 +189,14 @@ def main(args):
     if (key[0], ed25519_sign(key[1], b"")[0]) != public_key(pubkey):
         print("Error: the updater key (TAURI_PRIVATE_KEY) is not the one installed apps trust (key in app.json).", file=sys.stderr)
         return 1
-    for path in args[1:]:
-        signature = sign(key, path)
+    if signs:
+        _, version, arch, path = args
+        signature = sign(key, path, version, arch)
         if not verify(pubkey, signature, digest(path)):
             print(f"Error: the signature of {path} does not verify.", file=sys.stderr)
             return 1
         Path(f"{path}.sig").write_text(signature)
-        print(f"signed for the updater: {Path(path).name}")
+        print(f"signed for the updater: {Path(path).name}, {version} for {arch}")
     return 0
 
 

@@ -1,6 +1,7 @@
 """scripts/sign-release.sh, and that what it makes passes scripts/check-update-files.py. Apple's tools that sign, ask Apple or mount are stand-ins."""
 
 import base64
+import json
 import re
 import subprocess
 import time
@@ -136,6 +137,22 @@ class Sign(Box):
             self.assertEqual(done.returncode, 1)
             self.assertIn(f"WRONG {wrong}", done.stdout)
             self.assertNotIn("A Person", done.stdout)
+        # A good signature of the right file, but for another version or processor, or as before 2.3.0 without either.
+        update, script = self.out / "silkrock.copy_x64.app.tar.gz", self.root / "scripts/minisign.py"
+        text, latest = script.read_text(), json.loads((self.out / "latest.json").read_text())
+        for version, arch, code, said in (
+            ("2.2.0", "x64", text, "2.2.0 on x64"),
+            ("2.3.0", "aarch64", text, "2.3.0 on aarch64"),
+            ("2.3.0", "x64", text.replace("\\tversion:{version}\\tarch:{arch}", ""), "None on None"),
+            ("2.3.0", "x64", text, None),
+        ):
+            script.write_text(code)
+            self.assertEqual(self.run_script("minisign.py", "sign", version, arch, update, python=python_with_scrypt()).returncode, 0)
+            latest["platforms"]["darwin-x86_64"]["signature"] = (self.out / f"{update.name}.sig").read_text()
+            (self.out / "latest.json").write_text(json.dumps(latest))
+            done = check()
+            self.assertEqual([line for line in done.stdout.splitlines() if line.startswith("WRONG")], [f"WRONG the signature is for 2.3.0 on this processor (it is for {said})"] if said else [])
+            self.assertEqual(done.returncode, 1 if said else 0)
         self.app(key=APP["key"])
         self.assertIn("WRONG the key installed apps trust accepts the signature", check().stdout)
 

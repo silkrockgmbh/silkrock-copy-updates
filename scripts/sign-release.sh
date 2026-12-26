@@ -22,7 +22,8 @@
 #      (hardened runtime), then the app (hardened runtime), each with a secure
 #      timestamp; notarization of the app, its ticket stapled to it;
 #   2. the update: <product>.app.tar.gz, the stapled app without extended
-#      attributes, and its signature (scripts/minisign.py);
+#      attributes, and its signature, which names the version and the processor
+#      (scripts/minisign.py);
 #   3. the disk image, as the bundler's bundle_dmg.sh makes it in CI (no Finder
 #      layout there): the app, a link to /Applications and the volume icon,
 #      HFS+, compressed (UDZO); signed, notarized and stapled.
@@ -180,11 +181,11 @@ again() {
   return 1
 }
 
-# The update for the app $2, in the folder $1.
+# The update for the app $2 of the Mac $3, in the folder $1.
 the_update() {
   local archive="$1/$PRODUCT.app.tar.gz"
   COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --no-acls --no-fflags --format ustar -czf "$archive" -C "$(dirname "$2")" "$PRODUCT.app"
-  python3 -B "$ROOT/scripts/minisign.py" sign "$archive"
+  python3 -B "$ROOT/scripts/minisign.py" sign "$VERSION" "$3" "$archive"
 }
 
 # The disk image $3 with the app $2, made in the folder $1.
@@ -228,7 +229,7 @@ one_mac() {
   xcrun stapler validate "$app"
 
   # The update is packed while Apple looks at the disk image.
-  the_update "$dir" "$app" &
+  the_update "$dir" "$app" "$arch" &
   update=$!
   the_image "$dir" "$app" "$image"
   wait "$update"

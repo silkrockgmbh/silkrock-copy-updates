@@ -189,7 +189,10 @@ def the_release(folder, version, installed):
         if not check(name in files and f"{name}.sig" in files, f"{name} is there"):
             continue
         check(entry.get("signature") == files[f"{name}.sig"].read_text().strip(), "latest.json has the file's signature")
-        check(minisign.verify(APP["key"], entry.get("signature", ""), minisign.digest(files[name])), "the key installed apps trust accepts the signature")
+        if check(minisign.verify(APP["key"], entry.get("signature", ""), minisign.digest(files[name])), "the key installed apps trust accepts the signature"):
+            # (The signatures of releases before 2.3.0 say neither.)
+            said = [minisign.says(entry["signature"]).get(what) for what in ("version", "arch")]
+            check(said == [version, arch], f"the signature is for {version} on this processor", f"(it is for {said[0]} on {said[1]})")
         with tempfile.TemporaryDirectory() as temp:
             app = the_app(files[name], version, arch, True, temp)
             first = image(version, arch)
