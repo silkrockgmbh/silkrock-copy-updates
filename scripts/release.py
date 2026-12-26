@@ -271,7 +271,16 @@ def on_main(tag):
     if not ref:
         return
     main = github("GET", "git/ref/heads/main", want="object")["object"]["sha"]
-    if ref["type"] != "commit" or github("GET", f"compare/{main}...{ref['sha']}", want="status")["status"] not in ("identical", "behind"):
+
+    def beside():
+        try:
+            return ask("GET", f"{API}/compare/{main}...{ref['sha']}", want="status")["status"]
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            return "of another history"  # (So GitHub says that two commits have nothing in common.)
+
+    if ref["type"] != "commit" or patiently("compare the version's tag with main", beside) not in ("identical", "behind"):
         raise Refused(f"the tag {tag} is there already, on something that is not on main. Remove it, then start again.")
 
 

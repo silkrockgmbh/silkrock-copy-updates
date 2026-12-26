@@ -336,5 +336,7 @@ class GitHub:
             return 200, {"ref": "refs/heads/main", "object": {"type": "commit", "sha": "main-2"}}, None
         if what[0] == "compare":
             base, sha = map(self.commit, what[1].split("..."))
+            if sha == "of-another-history":
+                return 404, {"message": f"No common ancestor between {base} and {sha}."}, None
             return 200, {"status": "identical" if sha == base else "behind" if base == "main-2" and sha in self.main else "diverged"}, None
         raise AssertionError(f"{method} {path}")

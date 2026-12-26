@@ -388,9 +388,11 @@ class Release(Box):
     def test_the_versions_tag_must_be_on_main(self):
         self.hand_over()
         self.signed()
-        for tag in ({"type": "commit", "sha": "somebodys-branch"}, {"type": "tag", "sha": "main-1"}):
+        self.github.fails = [("/compare/", 502, {}), ("/compare/", 200, {})]
+        for tag in ({"type": "commit", "sha": "somebodys-branch"}, {"type": "commit", "sha": "of-another-history"}, {"type": "tag", "sha": "main-1"}):
             self.github.tags["v2.3.0"] = tag
             self.refused(self.publish(), "the tag v2.3.0 is there already, on something that is not on main.")
+        self.assertEqual(self.github.fails, [])
         self.nothing_published()
         # Nor does a tag that is called main itself make a commit one of main.
         foreign = {"type": "commit", "sha": "somebodys-branch"}
