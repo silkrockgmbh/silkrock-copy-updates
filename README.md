@@ -57,7 +57,7 @@ The app is signed with a Developer ID and notarized by Apple. When you open it f
 
 ✅ **Extension Filtering** - Filter files by type during copy operations
 
-✅ **Auto-Updates** - Stay up-to-date automatically
+✅ **Auto-Updates** - Stay up to date automatically
 
 ---
 
