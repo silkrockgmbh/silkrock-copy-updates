@@ -202,7 +202,7 @@ class Release(Box):
         ):
             with self.subTest(change):
                 done = self.step("asked", GH_TOKEN=TOKEN, **change)
-                self.refused(done, "")
+                self.refused(done, "does not have its one form." if {"LIST", "SIGNATURE"} & set(change) else "")
                 self.assertEqual(done.stdout.count("\n"), 1)
         self.assertEqual([self.output(), self.github.asked], [{}, []])
 
@@ -253,6 +253,8 @@ class Release(Box):
             with self.subTest(why, files=[str(name) for name, _ in files]):
                 self.leave(files)
                 self.refused(self.fetch(), why)
+                # (Its size stands in the zip: then it is not unpacked at all.)
+                self.assertFalse("bigger" in why and (self.t / "handed-over/release.txt").exists())
         self.leave(self.files.items(), zipfile.ZIP_BZIP2)
         self.refused(self.fetch(), whole)
         packed = self.github.left[0]["data"]

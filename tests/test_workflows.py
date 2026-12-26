@@ -1,16 +1,19 @@
-"""What must stay true of the workflows and of this repository's files, read as text."""
+"""What must stay true of the workflows and of this repository's files, read as text; and what every job of a release looks at first."""
 
 import plistlib
 import re
+import subprocess
+import textwrap
 import unittest
 
-from box import APP, REPO
+from box import APP, REPO, REPOSITORY, Box, script
 
 RELEASE = (REPO / ".github/workflows/release.yml").read_text(encoding="utf-8")
 TESTS = (REPO / ".github/workflows/tests.yml").read_text(encoding="utf-8")
 KEYS = {"APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_SIGNING_IDENTITY", "APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID", "TAURI_PRIVATE_KEY"}
 ASKED = {"TAG": "version", "DRY_RUN": "dry_run", "REQUEST": "request", "BUILD": "build", "LIST": "list", "SIGNATURE": "signature"}
-# The sign job's three steps, in this order.
+# Every job's first step, and the sign job's three, in this order.
+FIRST = "Refuse an old commit, an old run, and a log that says too much"
 ASKS, FETCHES, SIGNS = "Require the build's signature under what is asked for, and a version newer than every published one", "Take from the build exactly the files of its list", "Sign, notarize and staple both (scripts/sign-release.sh)"
 
 
@@ -21,7 +24,11 @@ def without_comments(text):
 def jobs(text):
     """{job: {step's name, or "" for the job's own settings: text}}"""
     found = {}
-    for part in re.split(r"(?m)^    (?=\w+:$)", without_comments(text).split("\njobs:\n")[1])[1:]:
+    code = without_comments(text).split("\njobs:\n")[1]
+    # The first step is written out once.
+    if first := re.search(r"            - &first\n              (name: .*?\n\n)", code, re.S):
+        code = code.replace(first[0], "            - *first\n\n").replace("            - *first\n\n", f"            - {first[1]}")
+    for part in re.split(r"(?m)^    (?=\w+:$)", code)[1:]:
         head, *steps = part.split("            - name: ")
         found[part.split(":")[0]] = {"": head, **{step.split("\n")[0]: step for step in steps}}
     return found
@@ -37,7 +44,7 @@ class Workflows(unittest.TestCase):
         self.assertEqual(len(re.findall(r"(?m)^            \w+:$", starts)), len(ASKED))
         self.assertEqual(list(jobs(RELEASE)), ["sign", "check", "publish"])
         for name, steps in jobs(RELEASE).items():
-            self.assertRegex(steps[""], r"(?m)^        if: github\.ref == 'refs/heads/main'", name)
+            self.assertRegex(steps[""], r"(?m)^        if: github\.ref == 'refs/heads/main'( && [^|\n]+)?$", name)
             self.assertRegex(steps[""], r"(?m)^        runs-on: (macos|ubuntu)-latest$", name)
         self.assertIn("    group: release\n    cancel-in-progress: false\n", code)
 
@@ -46,13 +53,25 @@ class Workflows(unittest.TestCase):
             self.assertEqual("environment: sign\n" in steps[""], job == "sign")
             for name, step in steps.items():
                 secrets = set(re.findall(r"secrets\.(\w+)", step))
+                if name == FIRST:  # (No keys: only whether these two are set.)
+                    self.assertEqual(sorted(re.findall(r"secrets\.[^|}]*", step)), ["secrets.ACTIONS_RUNNER_DEBUG != '' ", "secrets.ACTIONS_STEP_DEBUG != '' "])
+                    continue
                 self.assertEqual(secrets, {SIGNS: KEYS, FETCHES: {"BUILD_REPO", "BUILD_READ_TOKEN"}}.get(name, set()), name)
                 self.assertFalse(secrets and "github.token" in step)
                 self.assertNotIn("secrets[", step)
         self.assertNotIn("secrets", without_comments(TESTS))
         # The build's signature is asked for first, and only its files come to the keys.
         order = list(jobs(RELEASE)["sign"])
-        self.assertEqual(order[2:5], [ASKS, FETCHES, SIGNS])
+        self.assertEqual(order[3:6], [ASKS, FETCHES, SIGNS])
+
+    def test_every_job_looks_first_whether_it_may_go_on(self):
+        first = jobs(RELEASE)["sign"][FIRST]
+        self.assertNotIn("github.token", first)
+        for job, steps in jobs(RELEASE).items():
+            self.assertEqual(list(steps)[1], FIRST, job)
+            self.assertEqual(steps[FIRST], first, job)
+            self.assertNotIn("env:", steps[""])
+        self.assertNotIn("\nenv:", without_comments(RELEASE))
 
     def test_what_is_asked_for_stands_in_no_command(self):
         for text in (RELEASE, TESTS):
@@ -90,6 +109,43 @@ class Workflows(unittest.TestCase):
         code = without_comments(TESTS)
         self.assertNotIn("pull_request_target", code)
         self.assertEqual(re.findall(r"(?m)^ *permissions:\n((?: +\w+: \w+\n)+)", code), ["    contents: read\n"])
+
+
+class First(Box):
+    def test_only_mains_newest_commit_goes_on_once_and_only_with_a_quiet_log(self):
+        does = textwrap.dedent(jobs(RELEASE)["sign"][FIRST].split("              run: |\n")[1])
+        mine, other, asked = "a" * 40, "b" * 40, self.t / "asked"
+        # MAIN: what GitHub says is main. SILENT: so often it says nothing before.
+        script(self.tools / "git", f'#!/bin/bash\necho "$*" >> "{asked}"\n[ "$(wc -l < "{asked}")" -gt "${{SILENT:-0}}" ] || exit 128\nprintf \'%s\\trefs/heads/main\\n\' "$MAIN"\n')
+        script(self.tools / "sleep", "#!/bin/bash\n")
+
+        def look(**env):
+            asked.write_text("")
+            env = {"DEBUG_LOG": "false", "GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_SHA": mine, "GITHUB_RUN_ATTEMPT": "1", "MAIN": mine, **env}
+            done = subprocess.run(["/bin/bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", does], env={**self.env, **env}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            return done.returncode, done.stdout, asked.read_text().splitlines()
+
+        question = f"ls-remote https://github.com/{REPOSITORY} refs/heads/main"
+        self.assertEqual(look(), (0, "", [question]))
+        code, _, questions = look(SILENT="4")
+        self.assertEqual([code, questions], [0, [question] * 5])
+        for why, env in (
+            (f"this run is of commit {mine}, but main is {other}. Start a new one.", {"MAIN": other}),
+            (f"but main is {mine}\n{other}.", {"MAIN": f"{mine}\trefs/heads/main\n{other}"}),
+            ("but main is not known. Start a new one.", {"SILENT": "5"}),
+            ("but main is not known. Start a new one.", {"MAIN": ""}),
+            ("a run is not started again. Start a new one, with the same inputs.", {"GITHUB_RUN_ATTEMPT": "2"}),
+            ("debug logging is on", {"DEBUG_LOG": "true"}),
+            ("debug logging is on", {"DEBUG_LOG": ""}),
+            ("debug logging is on", {"RUNNER_DEBUG": "1"}),
+            ("debug logging is on", {"ACTIONS_STEP_DEBUG": "true"}),
+            ("debug logging is on", {"ACTIONS_RUNNER_DEBUG": "true"}),
+        ):
+            with self.subTest(env):
+                code, said, _ = look(**env)
+                self.assertEqual(code, 1)
+                self.assertIn("::error::Release refused: ", said)
+                self.assertIn(why, said)
 
 
 class Files(unittest.TestCase):
