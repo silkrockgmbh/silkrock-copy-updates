@@ -93,6 +93,7 @@ def the_app(archive, version, arch, signed, folder):
     check(info["CFBundleShortVersionString"] == version, f"its version is {version}", f"(it is {info['CFBundleShortVersionString']})")
     check(info.get("LSMinimumSystemVersion") == APP["macos"], f"it says it needs macOS {APP['macos']}", f"(it says {info.get('LSMinimumSystemVersion')})")
     check(bool(info.get("NSLocalNetworkUsageDescription")), "macOS's local network question has its text")
+    check(info.get("CFBundleIconName") == "AppIcon" and (app / "Contents/Resources/Assets.car").is_file(), "it brings the icon that macOS 26 and later draw themselves")
     programs = {p.name for p in (app / "Contents/MacOS").iterdir()}
     if not check(programs == {info["CFBundleExecutable"]}, "it holds one program", f"(it holds {programs})"):
         return None

@@ -45,7 +45,7 @@ def python_with_scrypt():
     raise RuntimeError("no python3 on this computer has hashlib.scrypt, which opens the updater key")
 
 
-def fake_app(folder, arch, version="2.3.0", id=APP["id"], cpu=None, oldest=0x000B0000, sdk=0x001B0200, libraries=APP["libraries"], question="for the network"):
+def fake_app(folder, arch, version="2.3.0", id=APP["id"], cpu=None, oldest=0x000B0000, sdk=0x001B0200, libraries=APP["libraries"], question="for the network", icon="AppIcon", drawn="Assets.car"):
     """An app as the build makes it, as far as the checks read it."""
     contents = folder / f"{PRODUCT}.app" / "Contents"
     for name in ("MacOS", "Frameworks", "Resources"):
@@ -56,7 +56,8 @@ def fake_app(folder, arch, version="2.3.0", id=APP["id"], cpu=None, oldest=0x000
     (contents / "MacOS" / PRODUCT).write_bytes(header + b"a program")
     for library in libraries:
         (contents / "Frameworks" / library).write_text(f"{library} for {arch}")
-    info = {"CFBundleIdentifier": id, "CFBundleExecutable": PRODUCT, "CFBundleShortVersionString": version, "LSMinimumSystemVersion": APP["macos"], "NSLocalNetworkUsageDescription": question}
+    (contents / "Resources" / drawn).write_text("the icon, as macOS draws it")
+    info = {"CFBundleIdentifier": id, "CFBundleExecutable": PRODUCT, "CFBundleShortVersionString": version, "LSMinimumSystemVersion": APP["macos"], "NSLocalNetworkUsageDescription": question, "CFBundleIconName": icon}
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
 
 

@@ -37,6 +37,8 @@ class Built(Box):
             ({"libraries": libraries[1:]}, "it holds RED's 4 libraries"),
             ({"libraries": [*libraries, "more.dylib"]}, "it holds RED's 4 libraries"),
             ({"question": ""}, "macOS's local network question has its text"),
+            ({"icon": "another"}, "it brings the icon that macOS 26 and later draw themselves"),
+            ({"drawn": "more.car"}, "it brings the icon that macOS 26 and later draw themselves"),
         ):
             with self.subTest(wrong):
                 self.refused(self.check(self.built(aarch64=change)), wrong)
