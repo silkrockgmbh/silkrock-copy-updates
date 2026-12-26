@@ -57,6 +57,8 @@ class Workflows(unittest.TestCase):
         # Beside the run's name it reaches the step that checks its form, and the condition of publish.
         places = re.findall(r"(?m)^ *([\w-]+): .*client_payload", without_comments(RELEASE))
         self.assertEqual(places, ["run-name", "TAG", "DRY_RUN", "REQUEST", "if"])
+        # As JSON: the word "false" comes with its quotes, is no false, and nothing is signed for it.
+        self.assertIn("DRY_RUN: ${{ toJSON(github.event.client_payload.dry_run) }}\n", RELEASE)
 
     def test_only_a_release_is_published_and_only_after_the_check(self):
         publish = jobs(RELEASE)["publish"][""]

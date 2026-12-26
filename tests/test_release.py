@@ -171,7 +171,7 @@ class Release(Box):
     def test_the_event_has_one_form(self):
         for change in (
             {"TAG": "2.3.0"}, {"TAG": "v2.3"}, {"TAG": "v2.3.0-beta"}, {"TAG": "v2.03.0"}, {"TAG": "main"}, {"TAG": ""}, {"TAG": "v2.3.0\n::warning::x"}, {"TAG": "v2.3.0; touch ran"}, {"TAG": "v" + "9" * 5000 + ".0.0"},
-            {"DRY_RUN": ""}, {"DRY_RUN": "Object"}, {"DRY_RUN": "false\n"}, {"DRY_RUN": "1"},
+            {"DRY_RUN": ""}, {"DRY_RUN": "Object"}, {"DRY_RUN": "false\n"}, {"DRY_RUN": "1"}, {"DRY_RUN": '"false"'}, {"DRY_RUN": "null"},
             {"REQUEST": ""}, {"REQUEST": "0123456789ABCDEF" * 2}, {"REQUEST": "0" * 33}, {"REQUEST": "0" * 32 + "\n"},
         ):
             with self.subTest(change):
