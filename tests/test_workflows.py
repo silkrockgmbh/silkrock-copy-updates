@@ -48,6 +48,11 @@ class Workflows(unittest.TestCase):
             self.assertRegex(steps[""], r"(?m)^        runs-on: (macos|ubuntu)-latest$", name)
         self.assertIn("    group: release\n    cancel-in-progress: false\n", code)
 
+    def test_whoever_starts_it_finds_its_run_by_its_name_and_goes_by_the_job_publish(self):
+        # What the build's side asks GitHub for: "<version> (<request>)" in the run's name, and this job's good end. Only that says that this run published.
+        self.assertIn("\nrun-name: Release ${{ inputs.version }} (${{ inputs.request }})\n", RELEASE)
+        self.assertEqual([job for job, steps in jobs(RELEASE).items() if re.search(r"(?m)^        name: Publish$", steps[""])], ["publish"])
+
     def test_the_keys_reach_the_one_step_that_signs_and_no_token_with_them(self):
         for job, steps in jobs(RELEASE).items():
             self.assertEqual("environment: sign\n" in steps[""], job == "sign")

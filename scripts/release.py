@@ -24,7 +24,8 @@ It reads TAG (the version with its v), DRY_RUN, REQUEST, BUILD (the number of th
 build's run), LIST and SIGNATURE from the question, BUILD_REPO (owner/name of the
 build's repository), DRAFT (the draft's number) and SUMS (as shasum writes them)
 from the job before, and GH_TOKEN: the job's own token, but for `fetch` the one
-that may read the build's artifacts. What it finds goes to GITHUB_OUTPUT.
+that may read the build's artifacts. GITHUB_SHA is the commit of main it runs on,
+which gets the version's tag. What it finds goes to GITHUB_OUTPUT.
 
 Everybody can read what this prints.
 """
@@ -250,9 +251,14 @@ def draft_of(tag):
     return drafts[0] if drafts else None
 
 
+def of(tag):
+    """What a release says of itself. GitHub makes the version's tag from the commit, which it is told in full: the name main could also mean a tag."""
+    return {"tag_name": tag, "target_commitish": os.environ["GITHUB_SHA"], "name": f"{APP['name']} {tag}", "prerelease": False}
+
+
 def make_draft(tag):
     """The version's draft: the one that is there (also from a try whose answer got lost), or a new one."""
-    new = {"tag_name": tag, "target_commitish": "main", "name": f"{APP['name']} {tag}", "draft": True, "prerelease": False}
+    new = {**of(tag), "draft": True}
     return patiently("make the draft", lambda: draft_of(tag) or ask("POST", f"{API}/releases", new)["id"])
 
 
@@ -449,10 +455,7 @@ def publish():
     if holds(draft) != sums:
         raise Refused("the draft does not hold exactly the seven files that were signed and checked.")
     try:
-        github("PATCH", f"releases/{draft}", {
-            "tag_name": tag, "target_commitish": "main", "name": f"{APP['name']} {tag}", "body": notes,
-            "draft": False, "prerelease": False, "make_latest": "true",
-        })
+        github("PATCH", f"releases/{draft}", {**of(tag), "body": notes, "draft": False, "make_latest": "true"})
         print(f"Published {tag}; the latest was {before}.", flush=True)
         for _ in range(24):
             if found(sums):

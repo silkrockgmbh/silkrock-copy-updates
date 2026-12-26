@@ -23,7 +23,7 @@ class Release(Box):
         super().setUp()
         self.github = GitHub(self)
         self.app(endpoints=[f"{self.github.url}/{REPOSITORY}/releases/latest/download/latest.json"])
-        self.env.update(GITHUB_API_URL=self.github.url, GITHUB_OUTPUT=str(self.t / "output"), TAG="v2.3.0", DRY_RUN="false", REQUEST="0123456789abcdef" * 2, BUILD="1234567890")
+        self.env.update(GITHUB_API_URL=self.github.url, GITHUB_OUTPUT=str(self.t / "output"), GITHUB_SHA="main-2", TAG="v2.3.0", DRY_RUN="false", REQUEST="0123456789abcdef" * 2, BUILD="1234567890")
         self.key = self.new_key("key")
         (self.root / "release-signer.pub").write_text(self.line(self.key))
         for tag in ("v1.9.3", "v2.0.2"):
@@ -392,14 +392,31 @@ class Release(Box):
             self.github.tags["v2.3.0"] = tag
             self.refused(self.publish(), "the tag v2.3.0 is there already, on something that is not on main.")
         self.nothing_published()
-        # Nor does a tag that is called main itself make a commit one of main: beside the version's tag, or when GitHub makes that one from it.
+        # Nor does a tag that is called main itself make a commit one of main.
         foreign = {"type": "commit", "sha": "somebodys-branch"}
-        for tags, back in (({"main": foreign, "v2.3.0": foreign}, ""), ({"main": foreign}, " The latest release is v2.1.0 again, and v2.3.0 a draft.")):
-            self.github.tags = tags
-            self.refused(self.publish(), f"the tag v2.3.0 is there already, on something that is not on main. Remove it, then start again.{back}\n")
-            self.nothing_published()
+        self.github.tags = {"main": foreign, "v2.3.0": foreign}
+        self.refused(self.publish(), "the tag v2.3.0 is there already, on something that is not on main. Remove it, then start again.\n")
+        self.nothing_published()
+
+        # Somebody sets it while the version goes live.
+        def at_once(method, path):
+            if method == "PATCH":
+                self.github.tags["v2.3.0"] = foreign
+
+        self.github.tags, self.github.before = {}, at_once
+        self.refused(self.publish(), "Remove it, then start again. The latest release is v2.1.0 again, and v2.3.0 a draft.\n")
+        self.github.before = lambda method, path: None
+        self.nothing_published()
         self.github.tags = {"v2.3.0": {"type": "commit", "sha": "main-1"}, "v2.3.0-x": {"type": "commit", "sha": "somebodys-branch"}}
         self.assertEqual(self.publish().returncode, 0)
+
+    def test_the_versions_tag_is_made_from_the_commit_that_ran_and_not_from_a_tag_called_main(self):
+        self.hand_over()
+        self.github.tags = {"main": {"type": "commit", "sha": "somebodys-branch"}}
+        self.signed()
+        done = self.publish()
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(self.github.tags["v2.3.0"], {"type": "commit", "sha": "main-2"})
 
     def test_gives_up_when_github_does_not_answer(self):
         self.hand_over()

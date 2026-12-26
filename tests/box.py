@@ -299,7 +299,7 @@ class GitHub:
             return 200, [self.seen(r) for r in self.releases][(page - 1) * size : page * size], None
         if method == "POST" and what == ["releases"]:
             asked = json.loads(body)
-            assert asked["draft"] and asked["target_commitish"] == "main", asked
+            assert asked["draft"] and asked["target_commitish"] == "main-2", asked
             return 201, self.seen(self.release(asked["tag_name"], draft=True, name=asked["name"])), None
         if method == "GET" and what == ["releases", "latest"]:
             return (200, self.seen(live), None) if live else (404, {}, None)
