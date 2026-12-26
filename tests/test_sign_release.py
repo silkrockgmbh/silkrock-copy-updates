@@ -8,6 +8,8 @@ import time
 from box import APP, CPU, PRODUCT, TEST_KEY, Box, python_with_scrypt, script
 
 IDENTITY = "Developer ID Application: A Person (TEAM)"
+# With everything a shell and `security` read otherwise.
+CERTIFICATE_PASSWORD = 'certificate "pass\\word" $HOME `id`'
 SIGNED = ["silkrock.copy_2.3.0_aarch64.dmg", "silkrock.copy_2.3.0_x64.dmg", "silkrock.copy_aarch64.app.tar.gz", "silkrock.copy_aarch64.app.tar.gz.sig", "silkrock.copy_x64.app.tar.gz", "silkrock.copy_x64.app.tar.gz.sig"]
 
 
@@ -20,7 +22,7 @@ class Sign(Box):
         self.temp.mkdir()
         self.env.update(
             APPLE_CERTIFICATE=base64.b64encode(b"a certificate").decode(),
-            APPLE_CERTIFICATE_PASSWORD="certificate-password",
+            APPLE_CERTIFICATE_PASSWORD=CERTIFICATE_PASSWORD,
             KEYCHAIN_PASSWORD="keychain-password",  # (else one is drawn)
             APPLE_SIGNING_IDENTITY=IDENTITY,
             APPLE_ID="apple@example.com",
@@ -53,7 +55,7 @@ class Sign(Box):
         self.assertEqual(done.returncode, 0, done.stdout)
         calls = self.work()
         sign = f"codesign --force -s {IDENTITY} --keychain {self.keychain} --timestamp --entitlements {self.root}/entitlements.plist"
-        notary = "--apple-id apple@example.com --password app-password --team-id TEAM --wait --timeout 30m --output-format json"
+        notary = f"--keychain-profile silkrock-copy-release --keychain {self.keychain} --wait --timeout 30m --output-format json"
         for arch in CPU:
             work = f"<work>/{arch}"
             app, dmg, volume = f"{work}/app/{PRODUCT}.app", f"{work}/{PRODUCT}_2.3.0_{arch}.dmg", f"{work}/volume"
@@ -85,22 +87,31 @@ class Sign(Box):
             self.assertEqual(entries[0], f"{PRODUCT}.app/")
             self.assertEqual([e for e in entries if not e.startswith(f"{PRODUCT}.app/") or "/._" in e], [])
         self.assertEqual(sorted(p.name for p in self.out.iterdir()), SIGNED)
-        self.assertEqual([c for c in calls if c.startswith("security ")], [
-            f"security create-keychain -p keychain-password {self.keychain}",
+        self.assertEqual([c for c in calls if c.startswith(("security ", "by stdin: ", "xcrun notarytool store", "on a terminal: "))], [
+            "security -i",
+            f'by stdin: "create-keychain" "-p" "keychain-password" "{self.keychain}" ',
             f"security default-keychain -s {self.keychain}",
-            f"security unlock-keychain -p keychain-password {self.keychain}",
+            "security -i",
+            f'by stdin: "unlock-keychain" "-p" "keychain-password" "{self.keychain}" ',
             f"security set-keychain-settings -t 3600 -u {self.keychain}",
-            f"security import {self.temp}/ci-certificate.p12 -k {self.keychain} -P certificate-password -T /usr/bin/codesign -T /usr/bin/pkgbuild -T /usr/bin/productbuild",
-            f"security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k keychain-password {self.keychain}",
+            "security -i",
+            f'by stdin: "import" "{self.temp}/ci-certificate.p12" "-k" "{self.keychain}" "-P" "certificate \\"pass\\\\word\\" $HOME `id`" "-T" "/usr/bin/codesign" "-T" "/usr/bin/pkgbuild" "-T" "/usr/bin/productbuild" ',
+            "security -i",
+            f'by stdin: "set-key-partition-list" "-S" "apple-tool:,apple:,codesign:" "-s" "-k" "keychain-password" "{self.keychain}" ',
             "security list-keychains -d user",
             f"security list-keychains -d user -s {self.keychain}",
             f"security find-identity -v -p codesigning {self.keychain}",
+            f"xcrun notarytool store-credentials silkrock-copy-release --apple-id apple@example.com --team-id TEAM --keychain {self.keychain} --no-validate",
+            "on a terminal: app-password",
             f"security delete-keychain {self.keychain}",
         ])
+        # Every program on the computer can read a command line.
+        for secret in ("pass\\word", "keychain-password", "app-password", TEST_KEY):
+            self.assertEqual([c for c in calls if secret in c and not c.startswith(("by stdin: ", "on a terminal: "))], [])
         self.assertEqual(list(self.temp.iterdir()), [])
         # Everybody can read it.
         self.assertIn("1 valid identities found", done.stdout)
-        for secret in ("A Person", "password", "apple@example.com", TEST_KEY):
+        for secret in ("A Person", "pass\\word", "password", "apple@example.com", TEST_KEY):
             self.assertNotIn(secret, done.stdout)
 
         # What installed apps would get.
@@ -159,9 +170,14 @@ class Sign(Box):
                 self.left_nothing(done, f"no answer from Apple about app.zip within 30 minutes (notarytool: {says or 'nothing'}). Later, hand the same files over again")
                 self.assertEqual([c for c in self.work() if re.match("xcrun (notarytool log|stapler)", c)], [])
 
+    def test_signs_nothing_when_the_login_for_apple_cannot_be_kept(self):
+        done = self.sign(FAIL="xcrun notarytool store-credentials *")
+        self.left_nothing(done, "Error: notarytool did not keep the login: a stand-in failed")
+        self.assertEqual([c for c in self.calls() if re.match("codesign |xcrun notarytool submit", c)], [])
+
     def test_stops_when_a_signature_fails(self):
         self.left_nothing(self.sign(FAIL="codesign --force *REDMetal.dylib"), "a stand-in failed")
-        self.assertEqual([c for c in self.calls() if "REDOpenCL" in c or "notarytool" in c], [])
+        self.assertEqual([c for c in self.calls() if "REDOpenCL" in c or "notarytool submit" in c], [])
 
     def test_takes_only_its_three_arguments_and_a_version(self):
         done = self.run_script("sign-release.sh", self.built(), "2.3", self.out)

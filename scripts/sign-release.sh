@@ -6,7 +6,7 @@
 # The app is built elsewhere, without any key: a build runs the code of hundreds
 # of packages. Here both apps are data: checked, unpacked in a folder of this
 # script's own, and nothing in them runs. The tools are Apple's (codesign,
-# notarytool, stapler, ditto, hdiutil, SetFile, plutil) and this repository's
+# notarytool, stapler, ditto, hdiutil, SetFile, plutil, expect) and this repository's
 # Python; never a package manager, a compiler or a download.
 #
 #   scripts/sign-release.sh <folder of the built apps> <version> <folder for the release files>
@@ -35,7 +35,8 @@
 # key as `tauri signer generate` writes it). Works in a folder of its own under
 # RUNNER_TEMP (else TMPDIR), removed at the end with the keychain. It is made for
 # a computer of one job alone: it changes the user's list of keychains. Everybody
-# can read its output, so it never prints whose certificate it signs with.
+# can read its output, so it never prints whose certificate it signs with. No
+# password is in a command line, which every program on the computer can read.
 
 set -euo pipefail
 
@@ -87,6 +88,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# One command of `security`, which it reads from its stdin: so no password in it is in a command line.
+security_by_stdin() {
+  local word line=""
+  for word in "$@"; do
+    word="${word//\\/\\\\}"
+    line="$line\"${word//\"/\\\"}\" "
+  done
+  printf '%s\n' "$line" | security -i
+}
+
 # The Developer ID .p12, into a keychain of this job's own.
 import_certificate() {
   local keychain search_list=()
@@ -94,15 +105,15 @@ import_certificate() {
   CERT_PATH="${RUNNER_TEMP:-/tmp}/ci-certificate.p12"
   KEYCHAIN_PATH="${RUNNER_TEMP:-/tmp}/silkrock-ci-build.keychain-db"
   echo "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_PATH"
-  security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+  security_by_stdin create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
   security default-keychain -s "$KEYCHAIN_PATH"
-  security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+  security_by_stdin unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
   # Unused for an hour it locks itself: longer than one wait for Apple.
   security set-keychain-settings -t 3600 -u "$KEYCHAIN_PATH"
-  security import "$CERT_PATH" -k "$KEYCHAIN_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" \
+  security_by_stdin import "$CERT_PATH" -k "$KEYCHAIN_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" \
     -T /usr/bin/codesign -T /usr/bin/pkgbuild -T /usr/bin/productbuild
   # (Its answer describes the key, and so may name its owner.)
-  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" > /dev/null
+  security_by_stdin set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" > /dev/null
   # On the user's search list too, as tauri-bundler's own import does: codesign
   # builds the certificate's chain from the search list.
   while IFS= read -r keychain; do
@@ -114,6 +125,30 @@ import_certificate() {
   security find-identity -v -p codesigning "$KEYCHAIN_PATH" | tail -n 1
 }
 
+# The Apple ID and its password for notarytool, into the same keychain. Without the
+# password in its command line it asks for it on a terminal alone, and expect is one.
+# Apple is not asked yet: notarytool shows a wrong one as soon as it sends an app.
+keep_notary_login() {
+  local said
+  # shellcheck disable=SC2016 # expect reads these names, not bash
+  said="$(expect -c '
+    log_user 0
+    set timeout 60
+    spawn -noecho xcrun notarytool store-credentials $env(NOTARY_PROFILE) --apple-id $env(APPLE_ID) --team-id $env(APPLE_TEAM_ID) --keychain $env(KEYCHAIN_PATH) --no-validate
+    expect {
+      -re {assword[^\n]*: *$} { send -- "$env(APPLE_PASSWORD)\r" }
+      timeout { puts "it did not ask for the password"; exit 1 }
+      eof { puts $expect_out(buffer); exit 1 }
+    }
+    expect { eof {} timeout { puts "it did not end"; exit 1 } }
+    set code [lindex [wait] 3]
+    if {$code} { puts $expect_out(buffer) }
+    exit $code
+  ')" && return 0
+  said="${said//$APPLE_ID/<the Apple ID>}"
+  fail "notarytool did not keep the login: ${said//$APPLE_PASSWORD/<the password>}"
+}
+
 sign() {
   codesign --force -s "$APPLE_SIGNING_IDENTITY" --keychain "$KEYCHAIN_PATH" --timestamp --entitlements "$ENTITLEMENTS" "$@"
 }
@@ -122,13 +157,13 @@ sign() {
 notarize() {
   local out status id
   # (Past its limit notarytool ends without a verdict; whether that is a failure to it is not documented.)
-  out="$(xcrun notarytool submit "$1" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --timeout "${APPLE_MINUTES}m" --output-format json)" || true
+  out="$(xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --keychain "$KEYCHAIN_PATH" --wait --timeout "${APPLE_MINUTES}m" --output-format json)" || true
   status="$(printf '%s' "$out" | plutil -extract status raw -o - - 2> /dev/null)" || status=""
   case "$status" in
     Accepted) echo "notarized: $(basename "$1")" ;;
     Invalid | Rejected)
       id="$(printf '%s' "$out" | plutil -extract id raw -o - - 2> /dev/null)" || id=""
-      [ -z "$id" ] || xcrun notarytool log "$id" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" >&2 || true
+      [ -z "$id" ] || xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" --keychain "$KEYCHAIN_PATH" >&2 || true
       fail "Apple did not notarize $(basename "$1") (status: $status): $out"
       ;;
     *) fail "no answer from Apple about $(basename "$1") within $APPLE_MINUTES minutes (notarytool: ${out:-nothing}). Later, hand the same files over again: that needs no new build." ;;
@@ -211,7 +246,9 @@ python3 -B "$ROOT/scripts/minisign.py" check-key || fail "nothing was signed."
 echo "==> The Developer ID certificate, into a keychain of this job's own"
 import_certificate
 rm -f "$CERT_PATH"
-unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD KEYCHAIN_PASSWORD
+export KEYCHAIN_PATH NOTARY_PROFILE=silkrock-copy-release
+keep_notary_login
+unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD KEYCHAIN_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
 
 mkdir "$WORK/files"
 for arch in "${ARCHS[@]}"; do

@@ -118,7 +118,7 @@ class Box(unittest.TestCase):
     # ---- Apple's tools
 
     def stand_ins(self):
-        """Apple's tools that sign, ask Apple or mount: each writes down its call."""
+        """Apple's tools that sign, ask Apple or mount: each writes down its call, and apart from it what came by stdin or on a terminal."""
         self.log = self.t / "calls"
         self.log.write_text("")
         self.env["LOG"] = str(self.log)
@@ -128,7 +128,7 @@ class Box(unittest.TestCase):
             script(self.tools / tool, head)
         script(self.tools / "ditto", head + 'if [ "$1" = -c ]; then : > "${@: -1}"; else cp -R "$1" "$2"; fi\n')
         # Both of these name a person, as Apple's do.
-        script(self.tools / "security", head + 'case "$1" in\n  set-key-partition-list) echo "    0x00000001 <blob>=\\"A Person\\"" ;;\n  find-identity) printf \'  1) 0123 "Developer ID Application: A Person (TEAM)"\\n     1 valid identities found\\n\' ;;\nesac\n')
+        script(self.tools / "security", head + 'if [ "$1" = -i ]; then IFS= read -r line; printf \'by stdin: %s\\n\' "$line" >> "$LOG"; line="${line#?}"; set -- "${line%%\\"*}"; fi\ncase "$1" in\n  set-key-partition-list) echo "    0x00000001 <blob>=\\"A Person\\"" ;;\n  find-identity) printf \'  1) 0123 "Developer ID Application: A Person (TEAM)"\\n     1 valid identities found\\n\' ;;\nesac\n')
         script(
             self.tools / "codesign",
             head
@@ -142,6 +142,7 @@ class Box(unittest.TestCase):
             self.tools / "xcrun",
             head
             + 'case "$1 $2 $3" in\n'
+            + '  "notarytool store-credentials "*) printf "App-specific password for $5: " > /dev/tty; IFS= read -rs said < /dev/tty; printf \'on a terminal: %s\\n\' "$said" >> "$LOG" ;;\n'
             + '  "notarytool submit "*"/${REFUSED:-none}/"*) printf \'{"id":"an-id","status":"Invalid"}\\n\' ;;\n'
             + '  "notarytool submit "*"/${SILENT:-none}/"*) printf \'%s\' "${SAYS:-}"; exit "${ENDS:-0}" ;;\n'
             + '  "notarytool submit "*) sleep "${TAKES:-0}"; printf \'{"id":"an-id","status":"Accepted"}\\n\' ;;\n'
