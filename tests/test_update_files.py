@@ -1,6 +1,7 @@
 """scripts/check-update-files.py --built: what the build hands over, before it is signed. (Signed files: test_sign_release.py.)"""
 
 import io
+import subprocess
 import tarfile
 
 from box import APP, CPU, PRODUCT, REPO, Box
@@ -59,6 +60,20 @@ class Built(Box):
         apps = self.built()
         (apps / "run-me.sh").write_text("x")
         self.refused(self.check(apps), "the build handed over both Macs' apps and nothing else")
+
+    def test_looks_at_everything_that_macos_would_unpack(self):
+        # Behind an entry with a wrong sum: Python ends there, macOS's tar goes on and gives the app a second program.
+        apps = self.built()
+        archive, second = apps / "app-aarch64.tar", f"{PRODUCT}.app/Contents/MacOS/second"
+        with tarfile.open(archive) as tar:
+            tar.getmembers()
+            end = tar.offset
+        entry = tarfile.TarInfo(second)
+        entry.size = 1
+        header = entry.tobuf(tarfile.USTAR_FORMAT)
+        archive.write_bytes(archive.read_bytes()[:end] + header[:148] + b"0000000\0" + header[156:] + b"x".ljust(512, b"\0") + header + b"x".ljust(512, b"\0") + bytes(1024))
+        self.assertIn(second, subprocess.run(["/usr/bin/tar", "-tf", archive], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout.splitlines())
+        self.refused(self.check(apps), "nothing lies behind its last file")
 
     def test_refuses_a_file_that_is_too_small_for_an_app(self):
         # The real limit, in this repository's own script.

@@ -80,8 +80,11 @@ def the_app(archive, version, arch, signed, folder):
         roots = {e.name.split("/")[0] for e in entries if e.name.strip("./")}
         fits = check(roots == {f"{APP['name']}.app"}, f"it holds {APP['name']}.app, which replaces the installed one", f"(it holds {roots})")
         odd = [e.name for e in entries if e.name.startswith("/") or ".." in e.name.split("/") or not (e.isfile() or e.isdir())]
+        # Python stops at an entry that it cannot read, where macOS's tar goes on: it would unpack, to be signed, what nobody has looked at.
+        tar.fileobj.seek(tar.offset)
+        whole = not any(block.strip(b"\0") for block in iter(lambda: tar.fileobj.read(MB), b""))
         # Nothing of it is unpacked otherwise.
-        if not check(not odd, "every path in it stays inside, and it holds no link", f"({odd[:3]})") or not fits:
+        if not check(whole, "nothing lies behind its last file") or not check(not odd, "every path in it stays inside, and it holds no link", f"({odd[:3]})") or not fits:
             return None
         tar.extractall(folder, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
     app = Path(folder) / f"{APP['name']}.app"
