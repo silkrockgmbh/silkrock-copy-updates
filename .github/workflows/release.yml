@@ -80,10 +80,10 @@ jobs:
             draft: ${{ steps.put.outputs.draft }}
         steps:
             # The first step of every job, before a key or a token is in any of them. Who may start this may also start an old
-            # run again, with its old workflow and scripts: only main's newest commit goes on. And a debug log would say more
-            # than everybody may read.
+            # run again, or a single job of it: with its old workflow and scripts, or to publish what was held back since. So
+            # only main's newest commit goes on, and no run goes twice. And a debug log would say more than everybody may read.
             - &first
-              name: Refuse an old commit, and a log that says too much
+              name: Refuse an old commit, an old run, and a log that says too much
               timeout-minutes: 5
               env:
                   DEBUG_LOG: ${{ runner.debug != '' || secrets.ACTIONS_STEP_DEBUG != '' || secrets.ACTIONS_RUNNER_DEBUG != '' || vars.ACTIONS_STEP_DEBUG != '' || vars.ACTIONS_RUNNER_DEBUG != '' }}
@@ -101,6 +101,10 @@ jobs:
                   done
                   if [ "$main" != "$GITHUB_SHA" ]; then
                     echo "::error::Release refused: this run is of commit $GITHUB_SHA, but main is ${main:-not known}. Start a new one."
+                    exit 1
+                  fi
+                  if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
+                    echo "::error::Release refused: a run is not started again. Start a new one, with the same inputs."
                     exit 1
                   fi
 

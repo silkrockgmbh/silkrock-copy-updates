@@ -225,24 +225,21 @@ def holds(draft):
     return patiently("say the sums of the release's files", attempt)
 
 
-def newer(tag, own=None):
+def newer(tag):
     """`tag` is newer than every version ever published; the version installed apps have, and what to go back to.
 
     An old signed list must not be used again, also when somebody made an older
-    release the latest one. `own` is this run's release, which may have gone live
-    before the run broke off: the run finishes it.
+    release the latest one: then he took back what came after it.
     """
     live = github("GET", "releases/latest", want="tag_name")["tag_name"]
     published = {r["tag_name"]: r["id"] for r in releases() if not r["draft"] and VERSION.fullmatch(r["tag_name"] or "")}
     if live not in published:
         raise Refused("GitHub does not say which version installed apps have. Later, start again.")
-    others = {t: i for t, i in published.items() if i != own}
-    newest = max(others, key=numbers, default=None)
-    if newest is None or numbers(tag) <= numbers(newest):
+    newest = max(published, key=numbers)
+    if numbers(tag) <= numbers(newest):
         raise Refused(f"{tag} is not newer than {newest}, which was published already. Raise the version.")
-    before = live if live in others else newest
     print(f"Installed apps have {live}.")
-    return before, others[before]
+    return live, published[live]
 
 
 def draft_of(tag):
@@ -442,7 +439,7 @@ def publish():
         notes = json.loads(latest.read_bytes())["notes"]
 
     # The last moment to see that another version went live meanwhile, or that somebody changed the draft.
-    before, back = newer(tag, draft)
+    before, back = newer(tag)
     if holds(draft) != sums:
         raise Refused("the draft does not hold exactly the seven files that were signed and checked.")
     try:

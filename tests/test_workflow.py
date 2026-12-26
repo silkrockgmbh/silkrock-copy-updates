@@ -41,7 +41,7 @@ class Workflow(Box):
         self.assertEqual(list(self.first["env"]), ["DEBUG_LOG"])
         self.assertEqual(set(re.findall(r"secrets\.\w+(?: != '')?", self.first["env"]["DEBUG_LOG"])), {"secrets.ACTIONS_STEP_DEBUG != ''", "secrets.ACTIONS_RUNNER_DEBUG != ''"})
 
-    def test_only_mains_newest_commit_goes_on_and_only_with_a_quiet_log(self):
+    def test_only_mains_newest_commit_goes_on_once_and_only_with_a_quiet_log(self):
         mine, other, asked = "a" * 40, "b" * 40, self.t / "asked"
         # MAIN: what GitHub says is main. SILENT: so often it says nothing before.
         script(self.tools / "git", f'#!/bin/bash\necho "$*" >> "{asked}"\n[ "$(wc -l < "{asked}")" -gt "${{SILENT:-0}}" ] || exit 128\nprintf \'%s\\trefs/heads/main\\n\' "$MAIN"\n')
@@ -49,7 +49,7 @@ class Workflow(Box):
 
         def look(**env):
             asked.write_text("")
-            env = {"DEBUG_LOG": "false", "GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_SHA": mine, "MAIN": mine, **env}
+            env = {"DEBUG_LOG": "false", "GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_SHA": mine, "GITHUB_RUN_ATTEMPT": "1", "MAIN": mine, **env}
             done = subprocess.run(["/bin/bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", self.first["run"]], env={**self.env, **env}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             return done.returncode, done.stdout, asked.read_text().splitlines()
 
@@ -62,6 +62,7 @@ class Workflow(Box):
             (f"but main is {mine}\n{other}.", {"MAIN": f"{mine}\trefs/heads/main\n{other}"}),
             ("but main is not known. Start a new one.", {"SILENT": "5"}),
             ("but main is not known. Start a new one.", {"MAIN": ""}),
+            ("a run is not started again. Start a new one, with the same inputs.", {"GITHUB_RUN_ATTEMPT": "2"}),
             ("debug logging is on", {"DEBUG_LOG": "true"}),
             ("debug logging is on", {"DEBUG_LOG": ""}),
             ("debug logging is on", {"RUNNER_DEBUG": "1"}),

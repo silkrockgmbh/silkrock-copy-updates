@@ -166,9 +166,12 @@ class Release(Box):
             self.assertEqual(token, None if path.startswith(("/storage/", f"/{REPOSITORY}/")) else f"Bearer {BUILD_TOKEN if path.startswith(f'/repos/{BUILD_REPO}/') else TOKEN}", path)
         self.assertEqual(list(self.t.rglob("ran")), [])
 
-        # The run broke off after that: started again, it finishes its own release. No other one of that version.
-        self.assertEqual(self.publish().returncode, 0)
-        self.refused(self.ask(), "v2.3.0 is not newer than v2.3.0, which was published already.")
+        # Once: also after somebody took it back, neither its own job nor another run puts it there again.
+        for latest in (self.draft, self.live):
+            self.github.latest = latest["id"]
+            for done in (self.publish(), self.ask()):
+                self.refused(done, "v2.3.0 is not newer than v2.3.0, which was published already.")
+            self.assertEqual(self.github.latest, latest["id"])
 
     def test_a_dry_run_is_signed_but_never_published(self):
         self.env["DRY_RUN"] = "true"
