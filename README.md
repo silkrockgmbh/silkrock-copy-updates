@@ -64,9 +64,8 @@ The app is signed with a Developer ID and notarized by Apple. When you open it f
 ## 🔒 Security & Privacy
 
 -   All releases are **cryptographically signed** to ensure authenticity
--   No telemetry or data collection
--   Works completely offline after installation
--   Your files never leave your local network
+-   From version 2.3.0 on the app sends error reports as codes (with your account ID while you are signed in) and usage statistics as codes and rough sizes, with their time and approximate place (from the IP address); never names, paths or pictures; one switch in the settings turns both off
+-   Backups work completely offline after installation: only these reports, updates and signing in need a network
 
 ---
 
