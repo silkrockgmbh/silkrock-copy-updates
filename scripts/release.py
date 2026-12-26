@@ -257,9 +257,15 @@ def make_draft(tag):
 
 
 def on_main(tag):
-    """The version's tag, if it is there already, names a commit of main: its source is what the release's page offers."""
+    """The version's tag, if it is there already, names a commit of main: its source is what the release's page offers.
+
+    main by its full name: in a comparison the short one could also mean a tag called main, which everybody who may write here can make.
+    """
     ref = next((r["object"] for r in github("GET", f"git/matching-refs/tags/{tag}", want=list) if r["ref"] == f"refs/tags/{tag}"), None)
-    if ref and (ref["type"] != "commit" or github("GET", f"compare/main...{ref['sha']}", want="status")["status"] not in ("identical", "behind")):
+    if not ref:
+        return
+    main = github("GET", "git/ref/heads/main", want="object")["object"]["sha"]
+    if ref["type"] != "commit" or github("GET", f"compare/{main}...{ref['sha']}", want="status")["status"] not in ("identical", "behind"):
         raise Refused(f"the tag {tag} is there already, on something that is not on main. Remove it, then start again.")
 
 

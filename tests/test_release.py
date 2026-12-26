@@ -392,6 +392,12 @@ class Release(Box):
             self.github.tags["v2.3.0"] = tag
             self.refused(self.publish(), "the tag v2.3.0 is there already, on something that is not on main.")
         self.nothing_published()
+        # Nor does a tag that is called main itself make a commit one of main: beside the version's tag, or when GitHub makes that one from it.
+        foreign = {"type": "commit", "sha": "somebodys-branch"}
+        for tags, back in (({"main": foreign, "v2.3.0": foreign}, ""), ({"main": foreign}, " The latest release is v2.1.0 again, and v2.3.0 a draft.")):
+            self.github.tags = tags
+            self.refused(self.publish(), f"the tag v2.3.0 is there already, on something that is not on main. Remove it, then start again.{back}\n")
+            self.nothing_published()
         self.github.tags = {"v2.3.0": {"type": "commit", "sha": "main-1"}, "v2.3.0-x": {"type": "commit", "sha": "somebodys-branch"}}
         self.assertEqual(self.publish().returncode, 0)
 

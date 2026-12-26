@@ -242,6 +242,10 @@ class GitHub:
     def asset(self, asset):
         return {k: v for k, v in asset.items() if k != "data"}
 
+    def commit(self, name):
+        """What a commit's name means. GitHub does not say which one the short name `main` is when a tag is called so, too: here the tag."""
+        return self.tags.get("main", {"sha": "main-2"})["sha"] if name == "main" else name
+
     def say(self, method, path, body, headers):
         """(status, answer, where to go instead)"""
         for i, (part, code, said) in enumerate(self.fails):
@@ -321,13 +325,15 @@ class GitHub:
                 target = change.pop("target_commitish", None)
                 release.update(change)
                 if not release["draft"]:
-                    self.tags.setdefault(release["tag_name"], {"type": "commit", "sha": f"{target}-2"})
+                    self.tags.setdefault(release["tag_name"], {"type": "commit", "sha": self.commit(target)})
                 elif self.latest == release["id"]:
                     self.latest = None
             return 200, self.seen(release), None
         if what[:3] == ["git", "matching-refs", "tags"]:
             return 200, [{"ref": f"refs/tags/{t}", "object": o} for t, o in self.tags.items() if t.startswith(what[3])], None
+        if what == ["git", "ref", "heads", "main"]:
+            return 200, {"ref": "refs/heads/main", "object": {"type": "commit", "sha": "main-2"}}, None
         if what[0] == "compare":
-            sha = what[1].split("...")[1]
-            return 200, {"status": "behind" if sha in self.main else "diverged"}, None
+            base, sha = map(self.commit, what[1].split("..."))
+            return 200, {"status": "identical" if sha == base else "behind" if base == "main-2" and sha in self.main else "diverged"}, None
         raise AssertionError(f"{method} {path}")
