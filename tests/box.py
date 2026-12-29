@@ -272,7 +272,9 @@ class GitHub:
         if parts[0] == "storage":
             return 200, next(a["data"] for r in self.releases for a in r["assets"] if a["id"] == int(parts[1])), None
         if parts[0] in self.left:
-            return 200, self.left[parts[0]], None
+            # (A text there: the web space sends us on to it.)
+            left = self.left[parts[0]]
+            return (302, None, left) if isinstance(left, str) else (200, left, None)
         if parts[0].startswith("handed-over-"):
             return 404, {}, None
         if not (headers.get("Authorization") or "").startswith("Bearer "):

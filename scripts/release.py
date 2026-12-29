@@ -153,6 +153,13 @@ def remove(asset):
     patiently("take a file out of the draft", attempt)
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """An answer that sends us elsewhere is a wrong one."""
+
+    def redirect_request(self, *_):
+        return None
+
+
 def pour(source, path, most):
     """All of `source` into a file, counted while it comes."""
     size = 0
@@ -358,7 +365,7 @@ def fetch(folder, apps):
 
             def load():
                 # (Without any token: this is not GitHub. A download that broke off ends like a whole one, so its length is looked at.)
-                with urllib.request.urlopen(WAITING.format(os.environ["FILES"]), timeout=60) as answer:
+                with urllib.request.build_opener(NoRedirect).open(WAITING.format(os.environ["FILES"]), timeout=60) as answer:
                     if pour(answer, packed, PACKED) != int(answer.headers["Content-Length"] or -1):
                         raise ValueError
 

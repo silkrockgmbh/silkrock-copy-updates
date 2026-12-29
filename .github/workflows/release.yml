@@ -105,7 +105,7 @@ jobs:
                     exit 1
                   fi
                   if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
-                    echo "::error::Release refused: a run is not started again. Start a new one, with the same inputs."
+                    echo "::error::Release refused: a run is not started again, the build's files are gone by now. \"Re-run failed jobs\" of the run that started this one starts a new one."
                     exit 1
                   fi
 
@@ -154,7 +154,7 @@ jobs:
 
             - name: Say how to go on
               if: failure()
-              run: echo "::error::Nothing is published. When the reason above is gone, start it again with the same inputs; that needs no new build."
+              run: echo "::error::Nothing is published. When the reason above is gone, \"Re-run failed jobs\" of the run that started this one goes on with the same files; that needs no new build."
 
             # The sums reach the other jobs through GitHub: they take these files or none.
             - name: Write latest.json, and the sums of what was signed

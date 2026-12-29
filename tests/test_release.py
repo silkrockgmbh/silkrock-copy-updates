@@ -284,6 +284,11 @@ class Release(Box):
         self.refused(self.fetch(), "The web space does not give the build's files (error 403). Later, start again.")
         self.github.breaks = ["/handed-over-"] * 5
         self.refused(self.fetch(), "The web space does not give the build's files (an answer with nothing in it). Later, start again.")
+        # It goes nowhere else for them, also when the right ones lie there.
+        (name, packed), = self.github.left.items()
+        self.github.left = {name: f"{self.github.url}/elsewhere.zip", "elsewhere.zip": packed}
+        self.refused(self.fetch(), "The web space does not give the build's files (error 302). Later, start again.")
+        self.assertNotIn("/elsewhere.zip", [path for _, path, _ in self.github.asked])
         self.github.left = {}
         self.refused(self.fetch(), "The web space does not give the build's files (error 404). Later, start again.")
 

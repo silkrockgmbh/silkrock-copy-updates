@@ -150,7 +150,7 @@ class First(Box):
             (f"but main is {mine}\n{other}.", {"MAIN": f"{mine}\trefs/heads/main\n{other}"}),
             ("but main is not known. Start a new one.", {"SILENT": "5"}),
             ("but main is not known. Start a new one.", {"MAIN": ""}),
-            ("a run is not started again. Start a new one, with the same inputs.", {"GITHUB_RUN_ATTEMPT": "2"}),
+            ('a run is not started again, the build\'s files are gone by now. "Re-run failed jobs" of the run that started this one starts a new one.', {"GITHUB_RUN_ATTEMPT": "2"}),
             ("debug logging is on", {"DEBUG_LOG": "true"}),
             ("debug logging is on", {"DEBUG_LOG": ""}),
             ("debug logging is on", {"RUNNER_DEBUG": "1"}),
