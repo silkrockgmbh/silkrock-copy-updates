@@ -21,8 +21,8 @@ REPO = Path(__file__).resolve().parent.parent
 APP = json.loads((REPO / "app.json").read_text(encoding="utf-8"))
 PRODUCT = APP["name"]
 REPOSITORY = "silkrockgmbh/silkrock-copy-updates"
-# Where these tests' app is built, and the only token that reads there.
-BUILD_REPO, BUILD_TOKEN = "somebody/a-build", "a-token-that-reads-the-build"
+# The name under which these tests' build leaves its files.
+NAME = "0123456789abcdef" * 4
 
 # A key made for these tests by `tauri signer generate` (Tauri 1.6.3, empty password). It signs nothing else.
 TEST_KEY = "dW50cnVzdGVkIGNvbW1lbnQ6IHJzaWduIGVuY3J5cHRlZCBzZWNyZXQga2V5ClJXUlRZMEl5VlFuMCtuN1hFYk4ydVdTWTJWYTl2UEpPQzhhNDFFVXQwSjZjd29QeUhiTUFBQkFBQUFBQUFBQUFBQUlBQUFBQTN1SnhKNHNCSkgxZFQ3N0cvTlVNM0xmclpBQXVGblBXUHdqelRNQjViUmd6a3IyZkhHNFF1RHg3QlE2QU1xZS9NRmhGdDhzQWVEeWg0dnhTRDlVYmZDemRYdGJYc0N4dGJjb1FlNnlzakJGZ2dwTTFlWFJ4amxzRlpUUlc0MjZud1ROc0s3clNOUWc9Cg=="
@@ -167,12 +167,12 @@ class Box(unittest.TestCase):
 
 
 class GitHub:
-    """A stand-in for GitHub, as far as release.py asks it: one repository's releases, their files, its tags; and what a build left."""
+    """A stand-in for GitHub, as far as release.py asks it: one repository's releases, their files, its tags; and for the web space with what a build left."""
 
     def __init__(self, test):
         self.releases, self.tags, self.main, self.asked, self.fails, self.latest = [], {}, {"main-1", "main-2"}, [], [], None
-        # Questions that are done, but whose answer gets lost; and the build's artifacts.
-        self.loses, self.left = [], []
+        # Questions that are done, but whose answer gets lost; answers that break off in the middle; and what waits on the web space.
+        self.loses, self.breaks, self.left = [], [], {}
         # Somebody else with a right to write: called with every question before it is answered, and after.
         self.before = self.after = lambda method, path: None
         self.ids = 100
@@ -204,6 +204,10 @@ class GitHub:
                     self.send_header("Location", where)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
+                broken = next((part for part in github.breaks if part in f"{self.command} {self.path}"), None)
+                if broken:
+                    github.breaks.remove(broken)
+                    data, self.close_connection = data[: len(data) // 2], True
                 self.wfile.write(data)
 
             do_GET = do_POST = do_PATCH = do_DELETE = answer
@@ -229,10 +233,6 @@ class GitHub:
     def put(self, release, name, data):
         release["assets"] = [a for a in release["assets"] if a["name"] != name]
         release["assets"].append({"id": self.new(), "name": name, "size": len(data), "digest": f"sha256:{hashlib.sha256(data).hexdigest()}", "data": data})
-
-    def leave(self, data, name="apps", run="1234567890", **change):
-        """An artifact of a build's run."""
-        self.left.append({"id": self.new(), "name": name, "size_in_bytes": len(data), "expired": False, "run": run, "data": data, **change})
 
     def by_id(self, id):
         return next((r for r in self.releases if r["id"] == int(id)), None)
@@ -270,19 +270,11 @@ class GitHub:
                 asset = next((a for a in release["assets"] if a["name"] == parts[-1]), None)
             return (302, None, f"{self.url}/storage/{asset['id']}") if asset else (404, {}, None)
         if parts[0] == "storage":
-            return 200, next(a["data"] for r in [{"assets": self.left}, *self.releases] for a in r["assets"] if a["id"] == int(parts[1])), None
-        if url.path.startswith(f"/repos/{BUILD_REPO}/actions/"):
-            if headers.get("Authorization") != f"Bearer {BUILD_TOKEN}":
-                return 404, {}, None
-            # (GitHub does so here, where a release's files need just this word.)
-            if headers.get("Accept") == "application/octet-stream":
-                return 415, {}, None
-            what = parts[4:]
-            if what[0] == "runs" and what[2:] == ["artifacts"]:
-                left = [self.asset(a) for a in self.left if a["run"] == what[1] and a["name"] == query["name"][0]]
-                return 200, {"total_count": len(left), "artifacts": left}, None
-            if what[0] == "artifacts" and what[2:] == ["zip"]:
-                return 302, None, f"{self.url}/storage/{what[1]}"
+            return 200, next(a["data"] for r in self.releases for a in r["assets"] if a["id"] == int(parts[1])), None
+        if parts[0] in self.left:
+            return 200, self.left[parts[0]], None
+        if parts[0].startswith("handed-over-"):
+            return 404, {}, None
         if not (headers.get("Authorization") or "").startswith("Bearer "):
             return 401, {}, None
         if parts[0] == "uploads":

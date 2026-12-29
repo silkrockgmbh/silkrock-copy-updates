@@ -7,7 +7,7 @@ import subprocess
 import unittest
 import zipfile
 
-from box import BUILD_REPO, BUILD_TOKEN, REPO, REPOSITORY, Box, GitHub
+from box import NAME, REPO, REPOSITORY, Box, GitHub
 
 SEVEN = ["latest.json", "silkrock.copy_2.3.0_aarch64.dmg", "silkrock.copy_2.3.0_x64.dmg", "silkrock.copy_aarch64.app.tar.gz", "silkrock.copy_aarch64.app.tar.gz.sig", "silkrock.copy_x64.app.tar.gz", "silkrock.copy_x64.app.tar.gz.sig"]
 NOTES = '- "Sicherer" für Karten.\n- Faster `touch ran` $(touch ran).\n'
@@ -23,7 +23,8 @@ class Release(Box):
         super().setUp()
         self.github = GitHub(self)
         self.app(endpoints=[f"{self.github.url}/{REPOSITORY}/releases/latest/download/latest.json"])
-        self.env.update(GITHUB_API_URL=self.github.url, GITHUB_OUTPUT=str(self.t / "output"), GITHUB_SHA="main-2", TAG="v2.3.0", DRY_RUN="false", REQUEST="0123456789abcdef" * 2, BUILD="1234567890")
+        self.env.update(GITHUB_API_URL=self.github.url, GITHUB_OUTPUT=str(self.t / "output"), GITHUB_SHA="main-2", TAG="v2.3.0", DRY_RUN="false", REQUEST="0123456789abcdef" * 2, FILES=NAME)
+        self.edit('"https://copy.silkrock.de/handed-over-{}.zip"', f'"{self.github.url}/handed-over-{{}}.zip"')
         self.key = self.new_key("key")
         (self.root / "release-signer.pub").write_text(self.line(self.key))
         for tag in ("v1.9.3", "v2.0.2"):
@@ -31,6 +32,13 @@ class Release(Box):
         self.live = self.github.release("v2.1.0", latest=True)
         self.github.put(self.live, "latest.json", b"{}")
         self.github.release("v2.2.0", draft=True)  # somebody's draft of another version
+
+    def edit(self, old, new):
+        """Changes the copy's release.py."""
+        script = self.root / "scripts/release.py"
+        text = script.read_text()
+        self.assertEqual(text.count(old), 1, old)
+        script.write_text(text.replace(old, new))
 
     # ---- The build's side
 
@@ -55,21 +63,20 @@ class Release(Box):
         self.leave(self.files.items())
 
     def leave(self, files, how=zipfile.ZIP_DEFLATED):
-        """The build's artifact, and no other."""
+        """The build's files on the web space, and no others."""
         packed = io.BytesIO()
         with zipfile.ZipFile(packed, "w", how) as archive:
             for entry, data in files:
                 archive.writestr(entry, data)
-        self.github.left = []
-        self.github.leave(packed.getvalue())
+        self.github.left = {f"handed-over-{NAME}.zip": packed.getvalue()}
 
     # ---- The workflow's
 
     def step(self, *args, **env):
         done = self.run_script("release.py", *args, **env)
-        # Nor where the app is built.
-        for secret in (TOKEN, BUILD_TOKEN, BUILD_REPO, "a-build", self.github.url, "/storage/"):
-            self.assertNotIn(secret, done.stdout)
+        # Nor where the build's files wait: only the one line that has GitHub hide it.
+        for secret in (TOKEN, NAME, self.github.url, "/storage/"):
+            self.assertNotIn(secret, done.stdout.replace(f"::add-mask::{NAME}\n", ""))
         self.assertNotIn("Traceback", done.stdout)
         return done
 
@@ -89,7 +96,7 @@ class Release(Box):
 
     def fetch(self, **env):
         subprocess.run(["rm", "-rf", str(self.t / "handed-over"), str(self.t / "apps")])
-        return self.step("fetch", self.t / "handed-over", self.t / "apps", **{"GH_TOKEN": BUILD_TOKEN, "BUILD_REPO": BUILD_REPO, **env})
+        return self.step("fetch", self.t / "handed-over", self.t / "apps", **env)
 
     @property
     def draft(self):
@@ -99,7 +106,7 @@ class Release(Box):
     def signed(self):
         """The sign job, with what the signing script would have made."""
         self.good_one(self.ask())
-        self.good_one(self.fetch(LIST=self.output()["list"], BUILD=self.output()["build"]))
+        self.good_one(self.fetch(LIST=self.output()["list"], FILES=self.output()["files"]))
         files = self.t / "files"
         subprocess.run(["rm", "-rf", str(files)])
         files.mkdir()
@@ -126,8 +133,9 @@ class Release(Box):
         self.hand_over()
         self.env["LIST"] = self.env["LIST"].rstrip("\n")  # lost on its way here
         # GitHub answers now and then with nothing or an error, also when it did what was asked.
-        self.github.fails = [("GET", 502, {}), ("releases/latest", 200, {}), ("/artifacts?", 200, {}), ("/zip", 500, {}), ("/storage/", 503, {}), ("releases/assets/", 500, {}), ("POST /uploads", 502, {}), ("PATCH", 503, {}), ("DELETE", 500, {})]
+        self.github.fails = [("GET", 502, {}), ("releases/latest", 200, {}), ("/handed-over-", 503, {}), ("/storage/", 503, {}), ("releases/assets/", 500, {}), ("POST /uploads", 502, {}), ("PATCH", 503, {}), ("DELETE", 500, {})]
         self.github.loses = [f"POST /repos/{REPOSITORY}/releases", "POST /uploads", "DELETE"]
+        self.github.breaks = ["/handed-over-", "/storage/"]
         self.signed()
         self.assertEqual(sorted(p.name for p in (self.t / "apps").iterdir()), ["app-aarch64.tar", "app-x64.tar"])
         self.assertEqual(self.output()["list"], self.files["release.txt"].decode())
@@ -148,7 +156,7 @@ class Release(Box):
         self.assertEqual(self.names(self.draft), SEVEN)
         self.assertEqual({k: self.draft[k] for k in ("tag_name", "name", "draft", "prerelease", "body")}, {"tag_name": "v2.3.0", "name": "silkrock copy v2.3.0", "draft": False, "prerelease": False, "body": NOTES.rstrip("\n")})
         self.assertEqual(self.github.tags["v2.3.0"], {"type": "commit", "sha": "main-2"})
-        self.assertEqual(self.github.fails + self.github.loses, [])
+        self.assertEqual(self.github.fails + self.github.loses + self.github.breaks, [])
 
         # As Tauri 1.8.3's updater reads it: notes and pub_date.
         latest = json.loads(next(a["data"] for a in self.draft["assets"] if a["name"] == "latest.json"))
@@ -161,9 +169,9 @@ class Release(Box):
                 "darwin-x86_64": {"signature": "signature of silkrock.copy_x64.app.tar.gz.sig", "url": f"{page}/silkrock.copy_x64.app.tar.gz"},
             },
         })
-        # Each token goes to its repository at GitHub, never on to where GitHub sends us, nor with what installed apps ask.
+        # The token goes to GitHub alone: not on to where GitHub sends us, not to the web space, nor with what installed apps ask.
         for _, path, token in self.github.asked:
-            self.assertEqual(token, None if path.startswith(("/storage/", f"/{REPOSITORY}/")) else f"Bearer {BUILD_TOKEN if path.startswith(f'/repos/{BUILD_REPO}/') else TOKEN}", path)
+            self.assertEqual(token, None if path.startswith(("/storage/", "/handed-over-", f"/{REPOSITORY}/")) else f"Bearer {TOKEN}", path)
         self.assertEqual(list(self.t.rglob("ran")), [])
 
         # Once: also after somebody took it back, neither its own job nor another run puts it there again.
@@ -196,7 +204,7 @@ class Release(Box):
             {"TAG": "2.3.0"}, {"TAG": "v2.3"}, {"TAG": "v2.3.0-beta"}, {"TAG": "v2.03.0"}, {"TAG": "main"}, {"TAG": ""}, {"TAG": "v2.3.0\n::warning::x"}, {"TAG": "v2.3.0; touch ran"}, {"TAG": "v" + "9" * 5000 + ".0.0"},
             {"DRY_RUN": ""}, {"DRY_RUN": "Object"}, {"DRY_RUN": "false\n"}, {"DRY_RUN": "1"}, {"DRY_RUN": '"false"'}, {"DRY_RUN": "null"},
             {"REQUEST": ""}, {"REQUEST": "0123456789ABCDEF" * 2}, {"REQUEST": "0" * 33}, {"REQUEST": "0" * 32 + "\n"},
-            {"BUILD": ""}, {"BUILD": "12a"}, {"BUILD": "-1"}, {"BUILD": "1" * 21}, {"BUILD": "1\n"}, {"BUILD": "1/artifacts?x="}, {"BUILD": "\u0661"},
+            {"FILES": ""}, {"FILES": NAME.upper()}, {"FILES": NAME[1:]}, {"FILES": NAME + "0"}, {"FILES": NAME + "\n"}, {"FILES": "../" + NAME[3:]}, {"FILES": "\u0661" * 64},
             {"LIST": ""}, {"LIST": "silkrock copy v2.3.0\n"}, {"LIST": self.env["LIST"] + "more\n"}, {"LIST": self.env["LIST"] + "\n"}, {"LIST": self.env["LIST"].replace("\n", "\r\n")}, {"LIST": self.env["LIST"].replace("v2.3.0", "v2." + "3" * 60_000)}, {"LIST": "$(touch ran)\udcff"},
             {"SIGNATURE": ""}, {"SIGNATURE": "x"}, {"SIGNATURE": self.env["SIGNATURE"] + "\n"}, {"SIGNATURE": "x" + self.env["SIGNATURE"]}, {"SIGNATURE": self.env["SIGNATURE"].replace("\n-----END", "\n" + ("A" * 70 + "\n") * 1000 + "-----END")}, {"SIGNATURE": self.env["SIGNATURE"].replace("\n", "\r\n")},
         ):
@@ -257,40 +265,43 @@ class Release(Box):
                 self.assertFalse("bigger" in why and (self.t / "handed-over/release.txt").exists())
         self.leave(self.files.items(), zipfile.ZIP_BZIP2)
         self.refused(self.fetch(), whole)
-        packed = self.github.left[0]["data"]
-        for why, *left in (
-            ("the build's run holds 0 artifacts with the name apps, not one.",),
-            ("the build's run holds 0 artifacts with the name apps, not one.", (packed, {"expired": True}), (packed, {"name": "more"}), (packed, {"run": "1234567891"})),
-            ("the build's run holds 2 artifacts with the name apps, not one.", (packed, {}), (packed, {})),
-            ("GitHub does not give apps.zip", (packed, {"size_in_bytes": 5})),
-            ("the build's artifact is bigger than it can be.", (packed, {"size_in_bytes": (400 << 20) + 1})),
-            ("the build's files cannot be read (BadZipFile).", (b"evil", {})),
-        ):
-            with self.subTest(why, left=[change for _, change in left]):
-                self.github.left = []
-                for data, change in left:
-                    self.github.leave(data, **change)
-                self.refused(self.fetch(), why)
+        zipped, = self.github.left
+        self.github.left[zipped] = b"evil"
+        self.refused(self.fetch(), "the build's files cannot be read (BadZipFile).")
         # One that says less than what comes out: counted while it is unpacked.
         self.leave({**self.files, "release.txt": b"\0" * 10_000_000}.items())
-        self.github.left[0]["data"] = self.github.left[0]["data"].replace((10_000_000).to_bytes(4, "little"), (10).to_bytes(4, "little"))
+        self.github.left[zipped] = self.github.left[zipped].replace((10_000_000).to_bytes(4, "little"), (10).to_bytes(4, "little"))
         self.refused(self.fetch(), "the build's files cannot be read (BadZipFile).")
         # No more is taken than an app can weigh.
-        script = self.root / "scripts/release.py"
-        text = script.read_text()
-        self.assertIn("\nPACKED = 400 * MB\n", text)
-        script.write_text(text.replace("PACKED = 400 * MB", "PACKED = 100"))
+        self.edit("\nPACKED = 400 * MB\n", "\nPACKED = 100\n")
         self.leave(self.files.items())
-        self.github.left[0]["size_in_bytes"] = 90
         self.refused(self.fetch(), "apps.zip is bigger than it can be.")
 
-    def test_says_nothing_of_the_build_when_its_files_cannot_be_reached(self):
+    def test_says_nothing_of_where_the_files_wait_when_they_cannot_be_reached(self):
         self.hand_over()
-        for env in ({"GH_TOKEN": "a-token-that-ran-out"}, {"GH_TOKEN": BUILD_TOKEN + "\n"}, {"GH_TOKEN": ""}, {"BUILD_REPO": ""}, {"BUILD_REPO": BUILD_REPO + "\n"}, {"BUILD_REPO": BUILD_REPO + "\u00fc"}, {"BUILD_REPO": "somebody/a build"}):
-            with self.subTest(env):
-                self.refused(self.fetch(**env), "GitHub does not show the build's files to BUILD_READ_TOKEN")
-        self.github.fails = [("/storage/", 403, {})] * 5
-        self.refused(self.fetch(), "GitHub does not give apps.zip (error 403). Later, start again.")
+        # (The step looks at no name's form: only what asked has let through comes here. That none of them shows it is looked at in step.)
+        self.github.fails = [("/handed-over-", 403, {})] * 5
+        self.refused(self.fetch(), "The web space does not give the build's files (error 403). Later, start again.")
+        self.github.breaks = ["/handed-over-"] * 5
+        self.refused(self.fetch(), "The web space does not give the build's files (an answer with nothing in it). Later, start again.")
+        self.github.left = {}
+        self.refused(self.fetch(), "The web space does not give the build's files (error 404). Later, start again.")
+
+    def test_has_github_hide_the_files_name_and_nothing_else(self):
+        event = self.t / "event.json"
+        self.env["GITHUB_EVENT_PATH"] = str(event)
+        event.write_text(json.dumps({"inputs": {"files": NAME}}))
+        done = self.step("quiet")
+        self.assertEqual([done.returncode, done.stdout], [0, f"::add-mask::{NAME}\n"])
+        # Whoever starts it cannot have a line of his own read as an order to GitHub.
+        for wrong in ({"files": f"{NAME}\n::warning::x"}, {"files": NAME + "\n"}, {"files": NAME[1:]}, {"files": 5}, {"files": None}, {}, None):
+            with self.subTest(wrong):
+                event.write_text(json.dumps({"inputs": wrong}))
+                done = self.step("quiet")
+                self.refused(done, "the files' name is no number of 64 small hex digits.")
+                self.assertEqual(done.stdout.count("\n"), 1)
+        event.unlink()
+        self.refused(self.step("quiet"), "the files' name is no number of 64 small hex digits.")
 
     def test_an_old_signed_list_is_not_used_again(self):
         self.env["TAG"] = "v2.0.3"

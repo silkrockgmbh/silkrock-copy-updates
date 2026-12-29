@@ -11,9 +11,10 @@ from box import APP, REPO, REPOSITORY, Box, script
 RELEASE = (REPO / ".github/workflows/release.yml").read_text(encoding="utf-8")
 TESTS = (REPO / ".github/workflows/tests.yml").read_text(encoding="utf-8")
 KEYS = {"APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_SIGNING_IDENTITY", "APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID", "TAURI_PRIVATE_KEY"}
-ASKED = {"TAG": "version", "DRY_RUN": "dry_run", "REQUEST": "request", "BUILD": "build", "LIST": "list", "SIGNATURE": "signature"}
-# Every job's first step, and the sign job's three, in this order.
+ASKED = {"TAG": "version", "DRY_RUN": "dry_run", "REQUEST": "request", "FILES": "files", "LIST": "list", "SIGNATURE": "signature"}
+# Every job's first step, and the sign job's four, in this order.
 FIRST = "Refuse an old commit, an old run, and a log that says too much"
+HIDES = "Keep the name of the build's files out of the log"
 ASKS, FETCHES, SIGNS = "Require the build's signature under what is asked for, and a version newer than every published one", "Take from the build exactly the files of its list", "Sign, notarize and staple both (scripts/sign-release.sh)"
 
 
@@ -61,13 +62,23 @@ class Workflows(unittest.TestCase):
                 if name == FIRST:  # (No keys: only whether these two are set.)
                     self.assertEqual(sorted(re.findall(r"secrets\.[^|}]*", step)), ["secrets.ACTIONS_RUNNER_DEBUG != '' ", "secrets.ACTIONS_STEP_DEBUG != '' "])
                     continue
-                self.assertEqual(secrets, {SIGNS: KEYS, FETCHES: {"BUILD_REPO", "BUILD_READ_TOKEN"}}.get(name, set()), name)
+                self.assertEqual(secrets, KEYS if name == SIGNS else set(), name)
                 self.assertFalse(secrets and "github.token" in step)
                 self.assertNotIn("secrets[", step)
         self.assertNotIn("secrets", without_comments(TESTS))
         # The build's signature is asked for first, and only its files come to the keys.
         order = list(jobs(RELEASE)["sign"])
-        self.assertEqual(order[3:6], [ASKS, FETCHES, SIGNS])
+        self.assertEqual(order[3:7], [HIDES, ASKS, FETCHES, SIGNS])
+
+    def test_the_log_shows_no_name_of_the_builds_files(self):
+        steps = jobs(RELEASE)["sign"]
+        # Before the first step with the name in its settings. The step with the files needs no token of GitHub's.
+        self.assertIn("run: python3 -B scripts/release.py quiet\n", steps[HIDES])
+        self.assertNotIn("env:", steps[HIDES])
+        self.assertEqual([name for name, step in steps.items() if "FILES:" in step], [ASKS, FETCHES])
+        self.assertNotIn("token", steps[FETCHES].lower())
+        # Nor does it go on to another job, where nothing hides it.
+        self.assertEqual(re.findall(r"(?m)^ *(\w+): .*outputs\.files\b", without_comments(RELEASE)), ["FILES"])
 
     def test_every_job_looks_first_whether_it_may_go_on(self):
         first = jobs(RELEASE)["sign"][FIRST]
