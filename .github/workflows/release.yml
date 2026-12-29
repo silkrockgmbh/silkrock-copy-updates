@@ -8,8 +8,8 @@ run-name: Release ${{ inputs.version }} (${{ inputs.request }})
 # starts this workflow passes the list and its signature on.
 #
 #   sign     proves that the build signed the list, takes the files  [environment "sign": Apple's and the updater's
-#            it names from the build, signs and notarizes both apps,  keys; what it takes to read the build's files]
-#            puts them into a draft release
+#            it names from the web space where they wait, signs and   keys]
+#            notarizes both apps, puts them into a draft release
 #   check    reads them once more, as installed apps would get them
 #   publish  the draft goes live, if it holds those files and nothing else
 #
@@ -20,7 +20,8 @@ run-name: Release ${{ inputs.version }} (${{ inputs.request }})
 # scripts/sign-release.sh); nothing that was built elsewhere is ever run.
 #
 # Everybody can read this repository and its runs: so there is no workflow
-# artifact (anybody could take it), and no output says more than it must.
+# artifact (anybody could take it), no output says more than it must, and the log
+# does not show under which name the build's files wait.
 on:
     # (All of them text: scripts/release.py looks at their form.)
     workflow_dispatch:
@@ -37,8 +38,8 @@ on:
                 description: "32 small hex digits, by which whoever starts it finds the run"
                 required: true
                 type: string
-            build:
-                description: "The number of the build's run"
+            files:
+                description: "64 small hex digits: the name under which the build's files wait"
                 required: true
                 type: string
             list:
@@ -104,7 +105,7 @@ jobs:
                     exit 1
                   fi
                   if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
-                    echo "::error::Release refused: a run is not started again. Start a new one, with the same inputs."
+                    echo "::error::Release refused: a run is not started again, the build's files are gone by now. \"Re-run failed jobs\" of the run that started this one starts a new one."
                     exit 1
                   fi
 
@@ -113,6 +114,10 @@ jobs:
               with:
                   persist-credentials: false
 
+            # Before a step has the name in its settings, which the log shows.
+            - name: Keep the name of the build's files out of the log
+              run: python3 -B scripts/release.py quiet
+
             - name: Require the build's signature under what is asked for, and a version newer than every published one
               id: asked
               env:
@@ -120,17 +125,15 @@ jobs:
                   TAG: ${{ inputs.version }}
                   DRY_RUN: ${{ inputs.dry_run }}
                   REQUEST: ${{ inputs.request }}
-                  BUILD: ${{ inputs.build }}
+                  FILES: ${{ inputs.files }}
                   LIST: ${{ inputs.list }}
                   SIGNATURE: ${{ inputs.signature }}
               run: python3 -B scripts/release.py asked
 
-            # The one step that can read the build's files. It has no key, and the step with the keys has nothing of this.
+            # It needs no key and no token: what lies there counts only when it is what the build signed.
             - name: Take from the build exactly the files of its list
               env:
-                  GH_TOKEN: ${{ secrets.BUILD_READ_TOKEN }}
-                  BUILD_REPO: ${{ secrets.BUILD_REPO }}
-                  BUILD: ${{ steps.asked.outputs.build }}
+                  FILES: ${{ steps.asked.outputs.files }}
                   LIST: ${{ steps.asked.outputs.list }}
               run: python3 -B scripts/release.py fetch "$RUNNER_TEMP/handed-over" "$RUNNER_TEMP/apps"
 
@@ -151,7 +154,7 @@ jobs:
 
             - name: Say how to go on
               if: failure()
-              run: echo "::error::Nothing is published. When the reason above is gone, start it again with the same inputs; that needs no new build."
+              run: echo "::error::Nothing is published. When the reason above is gone, \"Re-run failed jobs\" of the run that started this one goes on with the same files; that needs no new build."
 
             # The sums reach the other jobs through GitHub: they take these files or none.
             - name: Write latest.json, and the sums of what was signed

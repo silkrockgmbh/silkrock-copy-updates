@@ -3,6 +3,7 @@
 
 In the order the workflow does it:
 
+    scripts/release.py quiet                    from here on the log shows *** in the place of the files' name
     scripts/release.py asked                    what is asked for has its one form, the build signed it, and it is a new version
     scripts/release.py fetch <folder> <apps>    the build's files: notes.md into <folder>, the two apps into <apps>
     scripts/release.py write <folder> <notes>   latest.json beside the six signed files, and the sums of all seven
@@ -11,21 +12,21 @@ In the order the workflow does it:
     scripts/release.py publish                  the draft goes live, if it holds the seven and nothing else
 
 The app is built elsewhere. The build signs a list (the version, whether it is a
-dry run, and the sums of app-aarch64.tar, app-x64.tar and notes.md) and leaves
-these files with it, as release.txt, in its run's artifact "apps". The list and
-its signature come with the question. Who may start this workflow can ask for
-anything, so nothing is believed but what the build signed (release-signer.pub, on
-main): these files, for this version, for a release or for a dry run. The version
-must be newer than any that was published, as an old signed list stays signed.
-What was signed here goes on by its sums, from job to job through GitHub, never
-through the draft: the draft only carries the files.
+dry run, and the sums of app-aarch64.tar, app-x64.tar and notes.md). While this
+runs, these files and the list, as release.txt, wait packed as one file on
+copy.silkrock.de, under a name that nobody can guess. That name, the list and its
+signature come with the question. Who may start this workflow can ask for anything,
+and the web space only carries the files, so nothing is believed but what the build
+signed (release-signer.pub, on main): these files, for this version, for a release
+or for a dry run. The version must be newer than any that was published, as an old
+signed list stays signed. What was signed here goes on by its sums, from job to job
+through GitHub, never through the draft: the draft only carries the files.
 
-It reads TAG (the version with its v), DRY_RUN, REQUEST, BUILD (the number of the
-build's run), LIST and SIGNATURE from the question, BUILD_REPO (owner/name of the
-build's repository), DRAFT (the draft's number) and SUMS (as shasum writes them)
-from the job before, and GH_TOKEN: the job's own token, but for `fetch` the one
-that may read the build's artifacts. GITHUB_SHA is the commit of main it runs on,
-which gets the version's tag. What it finds goes to GITHUB_OUTPUT.
+It reads TAG (the version with its v), DRY_RUN, REQUEST, FILES (the files' name),
+LIST and SIGNATURE from the question, DRAFT (the draft's number) and SUMS (as shasum
+writes them) from the job before, and GH_TOKEN, the job's own token; `quiet` and
+`fetch` need none. GITHUB_SHA is the commit of main it runs on, which gets the
+version's tag. What it finds goes to GITHUB_OUTPUT.
 
 Everybody can read what this prints.
 """
@@ -47,8 +48,10 @@ from pathlib import Path
 
 from app import APP, HOME, PLATFORMS, ROOT, address, image, update
 
-REPOS = f"{os.environ.get('GITHUB_API_URL', 'https://api.github.com')}/repos"
-API = f"{REPOS}/{'/'.join(HOME.split('/')[-2:])}"
+API = f"{os.environ.get('GITHUB_API_URL', 'https://api.github.com')}/repos/{'/'.join(HOME.split('/')[-2:])}"
+# Where the build's files wait, and the only form their name may have.
+WAITING = "https://copy.silkrock.de/handed-over-{}.zip"
+NAME = re.compile("[0-9a-f]{64}")
 MB = 1 << 20
 VERSION = re.compile(r"v(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})")
 # What the build's list names, in this order, and the most each may weigh: with the list itself no more than 600 MB, and packed no more than PACKED.
@@ -95,7 +98,7 @@ def once(method, url, data=None, headers=(), timeout=60):
     return urllib.request.urlopen(request, timeout=timeout)
 
 
-def patiently(what, attempt):
+def patiently(what, attempt, who="GitHub"):
     """What `attempt` gives. GitHub answers now and then with nothing or an error: then it is asked again."""
     for wait in (*WAITS, None):
         try:
@@ -106,10 +109,10 @@ def patiently(what, attempt):
             why = "an answer with nothing in it"
         except (OSError, http.client.HTTPException) as e:
             why = type(e).__name__
-        print(f"GitHub did not {what}: {why}.", flush=True)
+        print(f"{who} did not {what}: {why}.", flush=True)
         if wait is not None:
             time.sleep(wait)
-    raise Refused(f"GitHub does not {what} ({why}). Later, start again.")
+    raise Refused(f"{who} does not {what} ({why}). Later, start again.")
 
 
 def ask(method, url, body=None, want="id"):
@@ -148,6 +151,13 @@ def remove(asset):
                 raise
 
     patiently("take a file out of the draft", attempt)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """An answer that sends us elsewhere is a wrong one."""
+
+    def redirect_request(self, *_):
+        return None
 
 
 def pour(source, path, most):
@@ -287,16 +297,27 @@ def on_main(tag):
 # ---- What the workflow calls
 
 
+def quiet():
+    """GitHub shows every step's settings in the log. (The name comes from its own file of the question, so that no step shows it before.)"""
+    try:
+        name = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())["inputs"]["files"]
+    except (OSError, ValueError, KeyError, TypeError):
+        name = None
+    if not isinstance(name, str) or not NAME.fullmatch(name):
+        raise Refused("the files' name is no number of 64 small hex digits.")
+    print(f"::add-mask::{name}")
+
+
 def asked():
-    tag, dry_run, request, build, listed, signature = (os.environ[name] for name in ("TAG", "DRY_RUN", "REQUEST", "BUILD", "LIST", "SIGNATURE"))
+    tag, dry_run, request, files, listed, signature = (os.environ[name] for name in ("TAG", "DRY_RUN", "REQUEST", "FILES", "LIST", "SIGNATURE"))
     if not VERSION.fullmatch(tag):
         raise Refused(f"{ascii(tag[:40])} is no version. Write it like v2.3.0.")
     if dry_run not in ("true", "false"):
         raise Refused(f"dry_run is true or false, not {ascii(dry_run[:40])}.")
     if not re.fullmatch("[0-9a-f]{32}", request):
         raise Refused("the request is no number of 32 small hex digits.")
-    if not re.fullmatch("[0-9]{1,20}", build):
-        raise Refused("the build is no number of a run.")
+    if not NAME.fullmatch(files):
+        raise Refused("the files' name is no number of 64 small hex digits.")
     # (On its way here the list may lose its last line end, and nothing else.)
     listed += "" if listed.endswith("\n") else "\n"
     said = LIST.fullmatch(listed)
@@ -324,7 +345,7 @@ def asked():
     before, _ = newer(tag)
     draft_of(tag)  # (Refuses two of them, before an hour of work.)
     print(f"The build signed this list for a {asked_for} of {tag}.")
-    output(tag=tag, build=build, list=listed, before=before, publish="false" if said["dry"] else "true")
+    output(tag=tag, files=files, list=listed, before=before, publish="false" if said["dry"] else "true")
 
 
 def fetch(folder, apps):
@@ -335,21 +356,20 @@ def fetch(folder, apps):
         # (Packed in another way it could not be unpacked, and counted, a little at a time.)
         return stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG) and entry.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 
-    # What goes wrong here says neither whose files these are nor where they lie.
+    # What goes wrong here does not say where the files lie.
     try:
-        build = f"{REPOS}/{os.environ['BUILD_REPO']}/actions"
-        look = f"{build}/runs/{os.environ['BUILD']}/artifacts?name=apps&per_page=100"
-        left = patiently("show the build's files to BUILD_READ_TOKEN", lambda: ask("GET", look, want="artifacts"))["artifacts"]
-        left = [a for a in left if a["name"] == "apps" and not a["expired"]]
-        if len(left) != 1:
-            raise Refused(f"the build's run holds {len(left)} artifacts with the name apps, not one. (After some days GitHub removes them.)")
-        if left[0]["size_in_bytes"] > PACKED:
-            raise Refused("the build's artifact is bigger than it can be.")
         folder.mkdir()
         apps.mkdir()
         with tempfile.TemporaryDirectory() as temp:
             packed = Path(temp) / "apps.zip"
-            download(f"{build}/artifacts/{int(left[0]['id'])}/zip", packed, left[0]["size_in_bytes"], PACKED)
+
+            def load():
+                # (Without any token: this is not GitHub. A download that broke off ends like a whole one, so its length is looked at.)
+                with urllib.request.build_opener(NoRedirect).open(WAITING.format(os.environ["FILES"]), timeout=60) as answer:
+                    if pour(answer, packed, PACKED) != int(answer.headers["Content-Length"] or -1):
+                        raise ValueError
+
+            patiently("give the build's files", load, who="The web space")
             with zipfile.ZipFile(packed) as archive:
                 if sorted(e.filename for e in archive.infolist()) != sorted(BUILT) or not all(map(plain, archive.infolist())):
                     raise Refused(f"the build did not leave exactly the files {', '.join(BUILT)}.")
@@ -493,13 +513,13 @@ def publish():
     print(f"Installed apps find {tag}.")
 
 
-COMMANDS = {"asked": (asked, 0), "fetch": (fetch, 2), "write": (write, 2), "put": (put, 1), "take-signed": (take_signed, 1), "publish": (publish, 0)}
+COMMANDS = {"quiet": (quiet, 0), "asked": (asked, 0), "fetch": (fetch, 2), "write": (write, 2), "put": (put, 1), "take-signed": (take_signed, 1), "publish": (publish, 0)}
 
 
 def main(args):
     command, count = COMMANDS.get(args[0] if args else "", (None, 0))
     if not command or len(args) != 1 + count:
-        print("Usage: scripts/release.py asked | fetch <folder> <apps> | write <folder> <notes> | put <folder> | take-signed <folder> | publish", file=sys.stderr)
+        print("Usage: scripts/release.py quiet | asked | fetch <folder> <apps> | write <folder> <notes> | put <folder> | take-signed <folder> | publish", file=sys.stderr)
         return 2
     try:
         command(*map(Path, args[1:]))
