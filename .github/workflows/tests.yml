@@ -14,8 +14,8 @@ permissions:
 jobs:
     tests:
         name: Tests
-        # As in the release: Apple's bash, tar, plutil and ssh-keygen.
-        runs-on: macos-latest
+        # As in the release: Apple's bash, tar, plutil and ssh-keygen, on the same kind of Mac.
+        runs-on: macos-26-intel
         timeout-minutes: 15
         steps:
             - name: Check out
