@@ -18,6 +18,10 @@ HIDES = "Keep the name of the build's files out of the log"
 ASKS, FETCHES, SIGNS = "Require the build's signature under what is asked for, and a version newer than every published one", "Take from the build exactly the files of its list", "Sign, notarize and staple both (scripts/sign-release.sh)"
 
 
+# The one kind of GitHub's Macs for all of it (free for a public repository; the ones called large cost).
+MAC = "macos-26-intel"
+
+
 def without_comments(text):
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
@@ -46,7 +50,7 @@ class Workflows(unittest.TestCase):
         self.assertEqual(list(jobs(RELEASE)), ["sign", "check", "publish"])
         for name, steps in jobs(RELEASE).items():
             self.assertRegex(steps[""], r"(?m)^        if: github\.ref == 'refs/heads/main'( && [^|\n]+)?$", name)
-            self.assertRegex(steps[""], r"(?m)^        runs-on: (macos|ubuntu)-latest$", name)
+            self.assertRegex(steps[""], r"(?m)^        runs-on: " + ("ubuntu-latest" if name == "publish" else MAC) + "$", name)
         self.assertIn("    group: release\n    cancel-in-progress: false\n", code)
 
     def test_whoever_starts_it_finds_its_run_by_its_name_and_goes_by_the_job_publish(self):
@@ -120,6 +124,9 @@ class Workflows(unittest.TestCase):
             for action in re.findall(r"uses: (.*)", text):
                 self.assertRegex(action, r"^actions/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
             self.assertEqual(text.count("uses:"), text.count("persist-credentials: false"))
+
+    def test_the_tests_run_on_the_kind_of_mac_that_signs(self):
+        self.assertEqual(re.findall(r"runs-on: (.*)", without_comments(TESTS)), [MAC])
 
     def test_a_pull_request_may_only_read(self):
         code = without_comments(TESTS)
